@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="a11y_speak" type="id"/>
+    <item name="a11y_add_bookmark" type="id"/>
+    <item name="a11y_next_page" type="id"/>
+    <item name="a11y_prev_page" type="id"/>
+    <item name="a11y_delete_book" type="id"/>
+    <item name="a11y_move_category" type="id"/>
+    <item name="a11y_delete_bookmark" type="id"/>
+    <item name="a11y_mark_para" type="id"/>
+    <item name="a11y_note_para" type="id"/>
+    <item name="a11y_view_notes" type="id"/>
+    <item name="a11y_sel_start" type="id"/>
+    <item name="a11y_sel_end" type="id"/>
+    <item name="a11y_sel_clear" type="id"/>
+</resources>

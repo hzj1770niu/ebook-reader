@@ -155,9 +155,115 @@ public class MobiParser implements BookParser {
             }
         }
         if (book.chapters.isEmpty()) throw new ParseException("这本书没有提取到可读文字");
+        if (mediaDir != null) {
+            try {
+                exportOriginal(book, html, tocTitles, mediaDir, charset);
+            } catch (Throwable ignore) {
+                book.origPages.clear();
+                book.origDir = null;
+            }
+        }
         return book;
     }
 
+
+    /**
+     * 原版式：把正文按书自己的目录切成几段网页写到盘上，图片引用改成手机里的实际路径，
+     * 交给 WebView 按它原本的样式渲染。MOBI 的图是记录索引不是文件名，这里一次性对上。
+     */
+    private void exportOriginal(Book book, String html, List<String> titles, File mediaDir, String charset) {
+        File dir = new File(mediaDir, "orig");
+        if (!dir.isDirectory() && !dir.mkdirs()) return;
+        List<Integer> cuts = new ArrayList<>();
+        List<String> names = new ArrayList<>();
+        int from = 0;
+        if (titles != null && titles.size() >= 2) {
+            for (String t : titles) {
+                int p1 = html.indexOf(t, from);
+                if (p1 < 0) continue;
+                int p2 = html.indexOf(t, p1 + t.length());
+                int cut = p2 > p1 ? p2 : p1;
+                if (cut < from) continue;
+                cuts.add(cut);
+                names.add(t);
+                from = cut + t.length();
+            }
+            if (cuts.size() < 2) {
+                cuts.clear();
+                names.clear();
+            }
+        }
+        if (cuts.isEmpty()) {
+            cuts.add(0);
+            names.add(book.title == null || book.title.isEmpty() ? "正文" : book.title);
+        }
+        for (int i = 0; i < cuts.size(); i++) {
+            int s = cuts.get(i);
+            int e = (i + 1 < cuts.size()) ? cuts.get(i + 1) : html.length();
+            if (e < s) e = s;
+            String seg = html.substring(s, e);
+            seg = rewriteImageSrc(seg);
+            String name = "ch" + i + ".html";
+            writeHtml(new File(dir, name), seg);
+            book.origPages.add(new String[]{name, names.get(i)});
+        }
+        // 一页都没写出来就当没有，别让按钮亮着点进去是空的
+        if (book.origPages.isEmpty()) {
+            book.origDir = null;
+            return;
+        }
+        for (String[] pg : book.origPages) {
+            if (!new File(dir, pg[0]).isFile()) {
+                book.origPages.clear();
+                book.origDir = null;
+                return;
+            }
+        }
+        book.origDir = dir.getAbsolutePath();
+    }
+
+    /** 把 <img src="recindex:00001"> 这类换成手机里已经提出来的图片的真实路径 */
+    private String rewriteImageSrc(String html) {
+        try {
+            java.util.regex.Pattern p = java.util.regex.Pattern.compile(
+                    "(?i)(src|href)\\s*=\\s*([\"'])([^\"'>]+)([\"'])");
+            java.util.regex.Matcher m = p.matcher(html);
+            StringBuffer sb = new StringBuffer();
+            while (m.find()) {
+                String val = m.group(3);
+                String path = resolveImage(val, "", firstImageIndex);
+                String rep;
+                if (path != null && new File(path).isFile()) {
+                    rep = m.group(1) + "=" + m.group(2) + "file://" + path.replace(" ", "%20") + m.group(4);
+                } else {
+                    rep = m.group(0);
+                }
+                m.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(rep));
+            }
+            m.appendTail(sb);
+            return sb.toString();
+        } catch (Throwable e) {
+            return html;
+        }
+    }
+
+    private void writeHtml(File f, String seg) {
+        try {
+            String body;
+            String lower = seg.toLowerCase();
+            if (lower.contains("<html")) {
+                body = seg;
+            } else {
+                body = "<html><head><meta charset=\"utf-8\">"
+                        + "<style>body{padding:10px}img{max-width:100%;height:auto}</style>"
+                        + "</head><body>" + seg + "</body></html>";
+            }
+            java.io.FileOutputStream fo = new java.io.FileOutputStream(f, false);
+            fo.write(body.getBytes("UTF-8"));
+            fo.close();
+        } catch (Throwable ignore) {
+        }
+    }
 
     // ---------------------------------------------------------------- 自带目录（INDX / NCX）
 

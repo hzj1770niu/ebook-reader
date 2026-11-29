@@ -37,10 +37,98 @@ public class ImageStore {
         return cache;
     }
 
+    /** 所有书加起来，已经识别出文字的页数 */
+    public static int countOcr(Context c) {
+        int n = 0;
+        File[] dirs = ocrBase(c).listFiles();
+        if (dirs == null) return 0;
+        for (File d : dirs) {
+            File[] fs = new File(d, "ocr").listFiles();
+            if (fs == null) continue;
+            for (File f : fs) if (f.getName().endsWith(".txt") && f.length() > 0) n++;
+        }
+        return n;
+    }
+
+    /** 识别结果占的空间 */
+    public static long sizeOcr(Context c) {
+        long n = 0;
+        File[] dirs = ocrBase(c).listFiles();
+        if (dirs == null) return 0;
+        for (File d : dirs) {
+            File[] fs = new File(d, "ocr").listFiles();
+            if (fs == null) continue;
+            for (File f : fs) if (f.getName().endsWith(".txt")) n += f.length();
+        }
+        return n;
+    }
+
+    /** 清掉所有书的识别结果，返回清掉的页数。清了以后同一本书要重新识别一遍 */
+    public static int clearOcr(Context c) {
+        int n = 0;
+        File[] dirs = ocrBase(c).listFiles();
+        if (dirs == null) return 0;
+        for (File d : dirs) {
+            File[] fs = new File(d, "ocr").listFiles();
+            if (fs == null) continue;
+            for (File f : fs) {
+                if (f.getName().endsWith(".txt") && f.delete()) n++;
+            }
+        }
+        return n;
+    }
+
+    /** 解包图片、OCR 文本都放这里。以前在系统缓存目录，清一次缓存就全没了，改放应用私有目录 */
+    private static File ocrBase(Context c) {
+        Context app = c.getApplicationContext();
+        File files = new File(app.getFilesDir(), "media");
+        File old = new File(app.getCacheDir(), "media");
+        if (!files.exists() && old.isDirectory() && old.listFiles() != null
+                && old.listFiles().length > 0) {
+            if (!old.renameTo(files)) {
+                copyDir(old, files);
+                deleteDir(old);
+            }
+        }
+        if (!files.exists()) files.mkdirs();
+        return files;
+    }
+
+    private static void copyDir(File from, File to) {
+        if (!to.exists()) to.mkdirs();
+        File[] fs = from.listFiles();
+        if (fs == null) return;
+        for (File f : fs) {
+            File t = new File(to, f.getName());
+            if (f.isDirectory()) copyDir(f, t);
+            else {
+                try {
+                    java.io.FileInputStream in = new java.io.FileInputStream(f);
+                    java.io.FileOutputStream out = new java.io.FileOutputStream(t);
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                    in.close();
+                    out.close();
+                } catch (Throwable ignore) {
+                }
+            }
+        }
+    }
+
+    private static void deleteDir(File d) {
+        File[] fs = d.listFiles();
+        if (fs != null) for (File f : fs) {
+            if (f.isDirectory()) deleteDir(f);
+            else f.delete();
+        }
+        d.delete();
+    }
+
     private final File baseDir;
 
     public ImageStore(Context context) {
-        this(new File(context.getApplicationContext().getCacheDir(), "media"));
+        this(ocrBase(context));
     }
 
     public ImageStore(File baseDir) {
@@ -72,6 +160,16 @@ public class ImageStore {
             return null;
         }
         return out.getAbsolutePath();
+    }
+
+    /** 之前存过这张图就直接给出它的路径，没存过返回 null（图片页下次打开不用重新画） */
+    public String find(File dir, String nameHint) {
+        if (dir == null || nameHint == null) return null;
+        for (String ext : new String[]{"jpg", "png", "webp"}) {
+            File f = new File(dir, md5(nameHint) + "." + ext);
+            if (f.isFile() && f.length() > 0) return f.getAbsolutePath();
+        }
+        return null;
     }
 
     public String saveBase64(String base64, File dir, String nameHint) {

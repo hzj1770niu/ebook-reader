@@ -30,11 +30,22 @@ public class UpdateInstaller {
 
     public static void start(final Activity act, final String versionName,
                              final String apkUrl, final String sha256) {
+        start(act, versionName, apkUrl, sha256, null);
+    }
+
+    public static void start(final Activity act, final String versionName,
+                             final String apkUrl, final String sha256, final String releasePage) {
         if (act == null || act.isFinishing()) return;
         if (apkUrl == null || apkUrl.trim().isEmpty()) {
-            new AlertDialog.Builder(act).setTitle("没法下载")
-                    .setMessage("清单里没有安装包地址，这次没法自动更新。")
-                    .setPositiveButton("知道了", null).show();
+            AlertDialog.Builder b = new AlertDialog.Builder(act).setTitle("下载失败")
+                    .setMessage("更新清单中缺少安装包地址，无法自动更新。");
+            if (releasePage != null && !releasePage.trim().isEmpty()) {
+                b.setPositiveButton("用浏览器打开下载页", (d, w) -> openBrowser(act, releasePage));
+                b.setNegativeButton("关闭", null);
+            } else {
+                b.setPositiveButton("关闭", null);
+            }
+            b.show();
             return;
         }
 
@@ -90,11 +101,13 @@ public class UpdateInstaller {
                 if (act.isFinishing()) return;
                 try { dlg.dismiss(); } catch (Throwable ignore) {}
                 if (error != null) {
-                    new AlertDialog.Builder(act).setTitle("下载没成功")
-                            .setMessage(error + "\n\n可以再试一次。")
-                            .setPositiveButton("重试", (d, w) -> start(act, versionName, apkUrl, sha256))
-                            .setNegativeButton("算了", null)
-                            .show();
+                    AlertDialog.Builder b = new AlertDialog.Builder(act).setTitle("下载失败")
+                            .setMessage(error + "\n\n请重试；也可改用浏览器下载。")
+                            .setPositiveButton("重试", (d, w) -> start(act, versionName, apkUrl, sha256, releasePage));
+                    if (releasePage != null && !releasePage.trim().isEmpty()) {
+                        b.setNeutralButton("用浏览器下载", (d, w) -> openBrowser(act, releasePage));
+                    }
+                    b.setNegativeButton("算了", null).show();
                     return;
                 }
                 // 校验：对不上就当没下好，绝不能让用户装一个坏包
@@ -106,11 +119,14 @@ public class UpdateInstaller {
                 if (sha256 != null && !sha256.trim().isEmpty()
                         && got != null && !got.equalsIgnoreCase(sha256.trim())) {
                     try { target.delete(); } catch (Throwable ignore) {}
-                    new AlertDialog.Builder(act).setTitle("文件校验没通过")
-                            .setMessage("下载下来的安装包和清单里的指纹对不上，可能没下完整。再下一次。")
-                            .setPositiveButton("重下", (d, w) -> start(act, versionName, apkUrl, sha256))
-                            .setNegativeButton("算了", null)
-                            .show();
+                    AlertDialog.Builder b = new AlertDialog.Builder(act).setTitle("文件校验失败")
+                            .setMessage("安装包校验失败，与清单指纹不一致，可能未下载完整。"
+                                    + "请重新下载；也可改用浏览器下载后安装。")
+                            .setPositiveButton("重下", (d, w) -> start(act, versionName, apkUrl, sha256, releasePage));
+                    if (releasePage != null && !releasePage.trim().isEmpty()) {
+                        b.setNeutralButton("用浏览器下载", (d, w) -> openBrowser(act, releasePage));
+                    }
+                    b.setNegativeButton("算了", null).show();
                     return;
                 }
                 install(act, target);
@@ -193,8 +209,8 @@ public class UpdateInstaller {
             if (!ok) {
                 new AlertDialog.Builder(act)
                         .setTitle("需要允许安装")
-                        .setMessage("系统要求先允许这个应用安装其他应用。点“去开启”，在列表里把开关打开，"
-                                + "回来再点一次“下载并安装”就好。")
+                        .setMessage("系统要求允许安装未知应用：点「去开启」打开开关，"
+                                + "然后再次点「下载并安装」。")
                         .setPositiveButton("去开启", (d, w) -> {
                             try {
                                 Intent i = new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
@@ -214,10 +230,22 @@ public class UpdateInstaller {
             i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
             act.startActivity(i);
         } catch (Throwable e) {
-            new AlertDialog.Builder(act).setTitle("没能打开安装界面")
-                    .setMessage("安装包已经下载好了，但系统没让拉起安装界面。可以再试一次。")
-                    .setPositiveButton("知道了", null)
+            new AlertDialog.Builder(act).setTitle("无法打开安装界面")
+                    .setMessage("安装包已下载，但未能调起安装界面，请重试。")
+                    .setPositiveButton("关闭", null)
                     .show();
+        }
+    }
+
+    /** 走浏览器下载：把下载页交给系统浏览器，万一应用内下载这条路不通还有一条路 */
+    private static void openBrowser(Activity act, String url) {
+        if (act == null || act.isFinishing() || url == null || url.trim().isEmpty()) return;
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url.trim()));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            act.startActivity(i);
+        } catch (Throwable e) {
+            android.widget.Toast.makeText(act, "没有浏览器可以打开这个地址", android.widget.Toast.LENGTH_SHORT).show();
         }
     }
 

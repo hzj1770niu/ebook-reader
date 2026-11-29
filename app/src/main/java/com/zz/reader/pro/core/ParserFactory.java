@@ -7,7 +7,7 @@ import java.io.IOException;
 public class ParserFactory {
 
     public static final String SUPPORTED_TEXT =
-            "支持 EPUB、Kindle 的 MOBI/AZW3/PRC/AZW、PDF（文字版与扫描版，扫描页本地识别）、TXT、FB2、HTML、RTF、DOCX（Word）";
+            "支持 EPUB、Kindle 的 MOBI/AZW3/PRC/AZW、PDF（文字版与扫描版，扫描页本地识别）、TXT、FB2、HTML、RTF、DOCX（Word）、XLSX（Excel 表格）";
 
     public static Book parse(File file, String forcedEncoding, ImageStore images, File mediaDir)
             throws IOException, ParseException {
@@ -41,11 +41,23 @@ public class ParserFactory {
         if (ext.equals("fb2") || ext.equals("fb2.zip") || ext.equals("fast")) {
             return new Fb2Parser().parse(file, enc, images, mediaDir);
         }
+        if (ext.equals("mht") || ext.equals("mhtml")) {
+            return new MhtParser().parse(file, enc, images, mediaDir);
+        }
+        if (ext.equals("daisy")) {
+            return new DaisyParser().parse(file, enc, images, mediaDir);
+        }
         if (ext.equals("html") || ext.equals("htm") || ext.equals("xhtml") || ext.equals("xht")) {
             return new HtmlParser().parse(file, enc, images, mediaDir);
         }
         if (ext.equals("rtf")) return new RtfParser().parse(file, enc, images, mediaDir);
         if (ext.equals("docx")) return new DocxParser().parse(file, enc, images, mediaDir);
+        if (ext.equals("xlsx") || ext.equals("xlsm") || ext.equals("xltx")) {
+            return new XlsxParser().parse(file, enc, images, mediaDir);
+        }
+        if (ext.equals("xls")) {
+            throw new ParseException("旧版 xls 表格不受支持，请在 Excel 中另存为 xlsx 后再导入");
+        }
         if (ext.equals("txt") || ext.equals("text") || ext.equals("log") || ext.equals("md")
                 || ext.equals("markdown") || ext.equals("csv") || ext.equals("json")
                 || ext.equals("xml")) {
@@ -81,6 +93,14 @@ public class ParserFactory {
             try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(file)) {
                 if (zf.getEntry("mimetype") != null) return "epub";
                 if (zf.getEntry("word/document.xml") != null) return "docx";
+                if (zf.getEntry("xl/workbook.xml") != null) return "xlsx";
+                java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
+                while (en.hasMoreElements()) {
+                    String entry = en.nextElement().getName().toLowerCase();
+                    if (entry.endsWith("ncc.html") || entry.endsWith("ncc.htm")) return "daisy";
+                    if (entry.endsWith(".smil") || entry.endsWith(".dtbook")) return "daisy";
+                    if (entry.endsWith(".opf")) return "epub";
+                }
             } catch (Exception ignored) {
             }
             return "epub";

@@ -23,7 +23,53 @@ public class SmbBrowser {
         public boolean dir;
     }
 
+    /** 从用户填的地址里取主机部分：192.168.1.10/共享 => 192.168.1.10 */
+    public static String hostOf(String host) {
+        String h = host == null ? "" : host.trim();
+        if (h.startsWith("smb://")) h = h.substring(6);
+        while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
+        int slash = h.indexOf('/');
+        return slash >= 0 ? h.substring(0, slash) : h;
+    }
+
+    /** 地址里是否只写了主机、没有共享名 */
+    public static boolean isRoot(String url) {
+        String h = url == null ? "" : url.trim();
+        if (h.startsWith("smb://")) h = h.substring(6);
+        while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
+        return h.indexOf('/') < 0;
+    }
+
+    /**
+     * 候选登录方式：先按填写的方式连；用户名像邮箱时再试微软账户形式；
+     * 密码留空时最后再试匿名，兼容开了来宾访问的电脑与 NAS。
+     */
+    private static List<CIFSContext> contexts(RemoteStore.Server s) throws Exception {
+        List<CIFSContext> list = new ArrayList<>();
+        String user = s.user == null ? "" : s.user.trim();
+        String pass = s.pass == null ? "" : s.pass;
+        if (user.isEmpty()) {
+            list.add(ctx(s, true));
+            return list;
+        }
+        list.add(ctx(s, false));
+        if (user.indexOf('@') > 0 && user.indexOf('\\') < 0) {
+            RemoteStore.Server copy = new RemoteStore.Server();
+            copy.type = s.type;
+            copy.host = s.host;
+            copy.user = "MicrosoftAccount\\" + user;
+            copy.pass = pass;
+            list.add(ctx(copy, false));
+        }
+        if (pass.isEmpty()) list.add(ctx(s, true));
+        return list;
+    }
+
     private static CIFSContext ctx(RemoteStore.Server s) throws Exception {
+        return ctx(s, s.user == null || s.user.trim().isEmpty());
+    }
+
+    private static CIFSContext ctx(RemoteStore.Server s, boolean anonymous) throws Exception {
         Properties p = new Properties();
         p.setProperty("jcifs.smb.client.minVersion", "SMB202");
         p.setProperty("jcifs.smb.client.maxVersion", "SMB311");
@@ -35,7 +81,7 @@ public class SmbBrowser {
         PropertyConfiguration cfg = new PropertyConfiguration(p);
         CIFSContext base = new BaseContext(cfg);
         String user = s.user == null ? "" : s.user.trim();
-        if (user.isEmpty()) return base.withAnonymousCredentials();
+        if (anonymous || user.isEmpty()) return base.withAnonymousCredentials();
         String domain = null;
         if (user.indexOf('\\') > 0) {
             domain = user.substring(0, user.indexOf('\\'));
@@ -56,7 +102,69 @@ public class SmbBrowser {
 
     public static List<Item> list(RemoteStore.Server s, String url) throws Exception {
         String target = norm(url);
-        SmbFile dir = new SmbFile(target, ctx(s));
+        if (isRoot(url == null ? s.host : url)) {
+            Exception last = null;
+            for (CIFSContext c : contexts(s)) {
+                try {
+                    return shares(s, c);
+                } catch (Exception e) {
+                    last = e;
+                    // 少数服务器不许枚举共享，但根路径直接列目录仍能拿到共享名
+                    try {
+                        return listWith(target, c);
+                    } catch (Exception ignore) {
+                    }
+                }
+            }
+            throw last == null ? new Exception("读取共享列表失败") : last;
+        }
+        Exception last = null;
+        for (CIFSContext c : contexts(s)) {
+            try {
+                return listWith(target, c);
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last == null ? new Exception("读取目录失败") : last;
+    }
+
+    /** 枚举一台机器上的共享，对应资源管理器里的 D 盘、E 盘、共享文件夹 */
+    private static List<Item> shares(RemoteStore.Server s, CIFSContext c) throws Exception {
+        String host = hostOf(s.host);
+        Exception last = null;
+        for (String pipe : new String[]{"[\\pipe\\srvsvc]", "[/pipe/srvsvc]"}) {
+            try {
+                jcifs.dcerpc.DcerpcHandle handle =
+                        jcifs.dcerpc.DcerpcHandle.getHandle("ncacn_np:" + host + pipe, c);
+                jcifs.dcerpc.msrpc.MsrpcShareEnum msg =
+                        new jcifs.dcerpc.msrpc.MsrpcShareEnum(host);
+                handle.sendrecv(msg);
+                List<Item> out = new ArrayList<>();
+                for (jcifs.smb.FileEntry e : msg.getEntries()) {
+                    String name = e.getName();
+                    if (name == null || name.isEmpty()) continue;
+                    int type = e.getType();
+                    // 只为磁盘共享（含打印队列以外的文件夹共享），跳过 IPC$ 等系统共享
+                    if ((type & 0x0F) != 1) continue;
+                    if (name.endsWith("$")) continue;
+                    Item it = new Item();
+                    it.dir = true;
+                    it.name = name;
+                    it.url = "smb://" + host + "/" + name + "/";
+                    out.add(it);
+                }
+                Collections.sort(out, (a, b) -> a.name.compareToIgnoreCase(b.name));
+                return out;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last == null ? new Exception("这台机器没有返回共享列表") : last;
+    }
+
+    private static List<Item> listWith(String target, CIFSContext c) throws Exception {
+        SmbFile dir = new SmbFile(target, c);
         if (!dir.exists()) throw new Exception("路径不存在：" + target);
         if (!dir.isDirectory()) throw new Exception("这不是一个目录：" + target);
         SmbFile[] files = dir.listFiles();
@@ -81,7 +189,20 @@ public class SmbBrowser {
     }
 
     public static void download(RemoteStore.Server s, String url, File out) throws Exception {
-        SmbFile f = new SmbFile(url, ctx(s));
+        Exception last = null;
+        for (CIFSContext c : contexts(s)) {
+            try {
+                downloadWith(url, c, out);
+                return;
+            } catch (Exception e) {
+                last = e;
+            }
+        }
+        throw last == null ? new Exception("下载失败") : last;
+    }
+
+    private static void downloadWith(String url, CIFSContext c, File out) throws Exception {
+        SmbFile f = new SmbFile(url, c);
         if (!f.exists()) throw new Exception("文件不存在：" + url);
         File tmp = new File(out.getAbsolutePath() + ".part");
         try (InputStream in = f.getInputStream(); FileOutputStream fos = new FileOutputStream(tmp)) {
@@ -119,8 +240,9 @@ public class SmbBrowser {
         if (low.contains("connection refused") || low.contains("connect")) {
             return "连接被拒绝。看服务器有没有开 SMB 服务，防火墙有没有放行 445 端口。" + brief(d);
         }
-        if (low.contains("not exist") || low.contains("status_object_name_not_found")) {
-            return "路径不存在。检查共享名和目录名有没有写错。" + brief(d);
+        if (low.contains("not exist") || low.contains("status_object_name_not_found")
+                || low.contains("bad_network_name") || low.contains("network name")) {
+            return "路径不存在。若只填了机器地址，可能是这台机器不允许列出共享，请改成 地址/共享名。" + brief(d);
         }
         if (low.contains("smb1") || low.contains("dialect")) {
             return "协议协商失败。服务器可能只开了 SMB1 或者禁了 SMB2/3。" + brief(d);

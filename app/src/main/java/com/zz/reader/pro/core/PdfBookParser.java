@@ -40,6 +40,10 @@ public class PdfBookParser implements BookParser {
     private static final int MIN_TEXT_LAYER_CHARS = 12;
     /** 文字层里认不出的字符占到这么多，这一页就改用识别结果 */
     private static final float BROKEN_RATIO = 0.08f;
+    /** 缓存文件里写这个，表示"这页是整页图片"，不是正文 */
+    private static final String PAGE_IMAGE_MARK = "[[PAGE_IMAGE]]";
+    /** 认过、确实没字的页：留个标记，免得每次打开都被当成待认再跑一遍 */
+    public static final String EMPTY_PAGE_MARK = "[[EMPTY_PAGE]]";
 
     interface Progress {
         void onProgress(String message);
@@ -51,22 +55,43 @@ public class PdfBookParser implements BookParser {
         progress = p;
     }
 
-    /** 一行文字：属于第几页、起点坐标、宽度、内容 */
+    /** 一行文字：属于第几页、起点坐标、宽度、行高、内容 */
     static class Line {
         int page;
         float x;
         float y;
         float width;
+        float h;
+        boolean wide;
         String text;
     }
 
-    /** 收集每页每一行的位置，不做默认输出 */
-    static class LineStripper extends PDFTextStripper {
+    /** 单个字的位置，PDF 里每个字都有 */
+    static class Glyph {
+        int page;
+        float x;
+        float y;
+        float w;
+        float h;
+        String ch;
+    }
+
+    /**
+     * 逐字收集。以前用 PDFTextStripper 的行回调，它给的是内容流顺序的"行"：
+     * 同一视觉行被不同字体、字距切成几段就成了几行，两栏会交织，页眉混进正文。
+     * 现在只拿每个字的坐标，行、栏都自己算。
+     */
+    static class GlyphStripper extends PDFTextStripper {
+        final List<Glyph> glyphs = new ArrayList<>();
         final List<Line> lines = new ArrayList<>();
         private final java.util.HashMap<Object, Integer> pageIndex = new java.util.HashMap<>();
+        private final java.util.HashMap<Integer, Float> pageHeight = new java.util.HashMap<>();
+        private PDPage lastPage;
+        private int curPage = 1;
 
-        LineStripper(PDDocument doc) throws IOException {
+        GlyphStripper(PDDocument doc) throws IOException {
             super();
+            setSortByPosition(true);
             for (int i = 0; i < doc.getNumberOfPages(); i++) {
                 PDPage p = doc.getPage(i);
                 if (p != null) pageIndex.put(p.getCOSObject(), i + 1);
@@ -74,29 +99,186 @@ public class PdfBookParser implements BookParser {
         }
 
         @Override
-        protected void writeString(String text, List<TextPosition> positions) throws IOException {
-            if (text == null || text.trim().isEmpty()) return;
-            float x = 0, y = 0, w = 0;
-            if (positions != null && !positions.isEmpty()) {
-                TextPosition f = positions.get(0);
-                TextPosition l = positions.get(positions.size() - 1);
-                x = f.getXDirAdj();
-                y = f.getYDirAdj();
-                w = l.getXDirAdj() + l.getWidthDirAdj() - x;
-            }
-            Line ln = new Line();
-            Integer pg = null;
+        protected void processTextPosition(TextPosition t) {
             try {
-                PDPage cur = getCurrentPage();
-                if (cur != null) pg = pageIndex.get(cur.getCOSObject());
+                PDPage p = getCurrentPage();
+                if (p != null && p != lastPage) {
+                    // 换页先把上一页收尾聚成行，页面大、字多的书不会越攒越多
+                    flushPage();
+                    lastPage = p;
+                    Integer idx = pageIndex.get(p.getCOSObject());
+                    if (idx != null) curPage = idx;
+                    try {
+                        pageHeight.put(curPage, p.getMediaBox().getHeight());
+                    } catch (Throwable ignore) {
+                    }
+                }
+                String u = t.getUnicode();
+                if (u == null || u.isEmpty()) return;
+                char c0 = u.charAt(0);
+                if (c0 < 0x20 && c0 != '\t') return;
+                Glyph g = new Glyph();
+                g.page = curPage;
+                g.x = t.getXDirAdj();
+                g.y = t.getYDirAdj();
+                g.w = Math.max(0.1f, t.getWidthDirAdj());
+                g.h = t.getHeightDir() > 0.5f ? t.getHeightDir() : Math.max(1f, t.getFontSizeInPt());
+                g.ch = u;
+                glyphs.add(g);
             } catch (Throwable ignore) {
             }
-            ln.page = pg == null ? 1 : pg;
-            ln.x = x;
-            ln.y = y;
-            ln.width = w;
-            ln.text = text.trim();
-            lines.add(ln);
+        }
+
+        /** 把已收集的字聚成这一页的行，然后清掉 */
+        void flushPage() {
+            if (glyphs.isEmpty()) return;
+            lines.addAll(buildLines(glyphs, curPage));
+            glyphs.clear();
+        }
+
+        float height(int page) {
+            Float h = pageHeight.get(page);
+            return h == null ? 0f : h;
+        }
+    }
+
+    /** 把一页的逐字坐标聚成视觉行：同一基线上的字归一行，行内按横坐标排 */
+    static List<Line> buildLines(List<Glyph> glyphs, int page) {
+        List<Line> out = new ArrayList<>();
+        if (glyphs == null || glyphs.isEmpty()) return out;
+        Collections.sort(glyphs, new Comparator<Glyph>() {
+            @Override
+            public int compare(Glyph a, Glyph b) {
+                if (Math.abs(a.y - b.y) > 0.5f) return a.y < b.y ? -1 : 1;
+                return a.x < b.x ? -1 : (a.x == b.x ? 0 : 1);
+            }
+        });
+        List<Glyph> row = new ArrayList<>();
+        float rowY = 0, rowH = 0, rowMin = 0, rowMax = 0;
+        for (Glyph g : glyphs) {
+            if (row.isEmpty()) {
+                row.add(g);
+                rowY = g.y;
+                rowH = g.h;
+                rowMin = g.x;
+                rowMax = g.x + g.w;
+                continue;
+            }
+            // 基线差小于半个字高才算同一行；同时横向不能断得太远，
+            // 两栏的文字常常基线一样，只按高度聚就把左右栏并成一行了
+            float tol = Math.max(2.5f, Math.min(rowH, g.h) * 0.55f);
+            float gapTol = Math.max(6f, rowH * 1.8f);
+            boolean sameRow = Math.abs(g.y - rowY) <= tol
+                    && g.x >= rowMin - gapTol
+                    && g.x <= rowMax + gapTol;
+            if (sameRow) {
+                row.add(g);
+                rowY = (rowY * (row.size() - 1) + g.y) / row.size();
+                if (g.h > rowH) rowH = g.h;
+                if (g.x < rowMin) rowMin = g.x;
+                if (g.x + g.w > rowMax) rowMax = g.x + g.w;
+            } else {
+                out.add(toLine(page, row));
+                row = new ArrayList<>();
+                row.add(g);
+                rowY = g.y;
+                rowH = g.h;
+                rowMin = g.x;
+                rowMax = g.x + g.w;
+            }
+        }
+        if (!row.isEmpty()) out.add(toLine(page, row));
+        return out;
+    }
+
+    /** 一行里的字按横坐标拼起来，字与字之间空得明显才补空格（英文词间） */
+    private static Line toLine(int page, List<Glyph> row) {
+        Collections.sort(row, new Comparator<Glyph>() {
+            @Override
+            public int compare(Glyph a, Glyph b) {
+                return a.x < b.x ? -1 : (a.x == b.x ? 0 : 1);
+            }
+        });
+        StringBuilder sb = new StringBuilder();
+        float prevEnd = 0;
+        boolean first = true;
+        float x0 = 0, x1 = 0;
+        float hMax = 0;
+        for (Glyph g : row) {
+            if (first) {
+                x0 = g.x;
+                first = false;
+            } else {
+                float gap = g.x - prevEnd;
+                // 只有两边都是西文字符才用空格补；中文本来就不空格
+                if (gap > Math.max(1.2f, g.h * 0.16f) && sb.length() > 0
+                        && isLatin(sb.charAt(sb.length() - 1)) && isLatin(g.ch.charAt(0))
+                        && !(Character.isDigit(sb.charAt(sb.length() - 1)) && Character.isDigit(g.ch.charAt(0)))) {
+                    sb.append(' ');
+                }
+            }
+            sb.append(g.ch);
+            prevEnd = Math.max(prevEnd, g.x + g.w);
+            x1 = prevEnd;
+            if (g.h > hMax) hMax = g.h;
+        }
+        Line ln = new Line();
+        ln.page = page;
+        ln.x = x0;
+        ln.y = row.get(0).y;
+        ln.width = Math.max(1f, x1 - x0);
+        ln.h = hMax > 0.5f ? hMax : 10f;
+        ln.text = sb.toString().trim();
+        return ln;
+    }
+
+    private static boolean isLatin(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '-' || c == '/';
+    }
+
+    /**
+     * 识别结果的文件名以前有两种：解析这边按"页号从零开始"存 p0.txt 当第一页，
+     * 识别那边按"页号从一开始"存 p1.txt 当第一页。两边差一个，结果每次打开书都读不到
+     * 上次识别的东西，全部页重识别一遍。现在统一成从一开始，旧文件在打开时改名对齐。
+     */
+    private static void migrateOcrNames(File ocrDir) {
+        if (ocrDir == null || !ocrDir.isDirectory()) return;
+        File zero = new File(ocrDir, "p0.txt");
+        File one = new File(ocrDir, "p1.txt");
+        // 只有确定是旧格式才动：p0 存在、p1 不存在。混在一起的不动，宁可让它重识别
+        if (!zero.isFile() || zero.length() <= 0 || one.isFile()) return;
+        File[] fs = ocrDir.listFiles();
+        if (fs == null) return;
+        int[] idx = new int[fs.length];
+        int n = 0;
+        for (File f : fs) {
+            int v = pageOf(f.getName());
+            if (v >= 0) idx[n++] = v;
+        }
+        java.util.Arrays.sort(idx, 0, n);
+        // 从大往小改，避免改一个盖掉另一个
+        for (int k = n - 1; k >= 0; k--) {
+            File src = new File(ocrDir, "p" + idx[k] + ".txt");
+            File dst = new File(ocrDir, "p" + (idx[k] + 1) + ".txt");
+            try {
+                if (src.isFile()) {
+                    if (!src.renameTo(dst)) {
+                        // 同分区改名失败很少见，直接删掉这个旧的，让它重识别
+                        src.delete();
+                    }
+                }
+            } catch (Throwable ignore) {
+            }
+        }
+    }
+
+    private static int pageOf(String name) {
+        if (name == null || !name.startsWith("p") || !name.endsWith(".txt")) return -1;
+        try {
+            return Integer.parseInt(name.substring(1, name.length() - 4));
+        } catch (Throwable e) {
+            return -1;
         }
     }
 
@@ -124,14 +306,14 @@ public class PdfBookParser implements BookParser {
             book.pdfPageCount = pageCount;
             book.mediaDir = mediaDir;
 
-            // 1) 一次解析，收集每页每一行的位置
-            LineStripper ls = new LineStripper(doc);
-            ls.setStartPage(1);
-            ls.setEndPage(pageCount);
-            try {
-                ls.getText(doc);
-            } catch (Throwable ignore) {
-            }
+            // 1) 逐字收集坐标，再自己聚成行、剔掉页眉页脚
+            List<Line> allLines = collectLines(doc, pageCount);
+            java.util.HashMap<Integer, Float> heights = pageHeights(doc, pageCount);
+
+            // 1.5) 全书判一次：老排版软件（PageMaker 之类）导出的 PDF，字体没带 Unicode 映射，
+            // 中文那部分是对的，英文和数字全变成 ’()、0+9<7 这种符号串。
+            // 这种书不能信文字层，整本按扫描件走识别，否则读出来是一串乱符号。
+            boolean fontBroken = fontEncodingBroken(allLines);
 
             // 2) 书签目录
             List<int[]> chapterPages = new ArrayList<>();
@@ -141,14 +323,15 @@ public class PdfBookParser implements BookParser {
             // 3) 逐页定内容：能直接用文字层的先用，其余先放占位，识别交给打开之后做
             File ocrDir = new File(mediaDir, "ocr");
             if (!ocrDir.exists()) ocrDir.mkdirs();
+            migrateOcrNames(ocrDir);
             book.ocrDir = ocrDir;
 
             int pending = 0;
             for (int i = 0; i < pageCount; i++) {
                 List<Line> pageLines = new ArrayList<>();
-                for (Line l : ls.lines) if (l.page == i + 1) pageLines.add(l);
+                for (Line l : allLines) if (l.page == i + 1) pageLines.add(l);
                 String raw = joinRaw(pageLines);
-                File cache = new File(ocrDir, "p" + i + ".txt");
+                File cache = new File(ocrDir, "p" + (i + 1) + ".txt");
                 boolean cached = cache.isFile() && cache.length() > 0;
 
                 String title = book.title;
@@ -171,14 +354,30 @@ public class PdfBookParser implements BookParser {
                 boolean fullPageImage = addPageImages(pageObj, c, i + 1, images, mediaDir);
                 if (cached) {
                     String t = readFile(cache);
-                    if (!t.trim().isEmpty()) c.addText(t);
-                    c.pendingOcr = false;
-                } else if (pageLines.isEmpty() || looksBroken(raw, fullPageImage)) {
-                    c.addText("（第 " + (i + 1) + " 页正在本地识别，识别好了会自动出现在这里）");
+                    if (PAGE_IMAGE_MARK.equals(t.trim())) {
+                        // 这一页是整页图片：把上次画好的整页图挂回来，图没了就重画
+                        String img = images == null ? null : images.find(mediaDir, "pdfpage:p" + (i + 1));
+                        if (img != null) {
+                            c.addImage(img, "第 " + (i + 1) + " 页整页图片");
+                            c.pendingOcr = false;
+                        } else {
+                            c.pendingOcr = true;
+                            pending++;
+                        }
+                    } else if (EMPTY_PAGE_MARK.equals(t.trim())) {
+                        // 这页上次认完是空的，这次直接算已完成，不重跑
+                        c.pendingOcr = false;
+                    } else if (!t.trim().isEmpty()) {
+                        c.addText(t);
+                        c.pendingOcr = false;
+                    }
+                } else if (fontBroken || pageLines.isEmpty() || looksBroken(raw, fullPageImage)) {
+                    c.addText("（该页正在排队识别，完成后自动显示）");
                     c.pendingOcr = true;
                     pending++;
                 } else {
-                    c.addText(orderPage(pageLines));
+                    Float ph = heights.get(i + 1);
+                    c.addText(orderPage(pageLines, ph == null ? 0f : ph));
                     // 开了文字层校对：先给文字层原样，识别完再替换
                     if (proof) {
                         c.pendingOcr = true;
@@ -211,10 +410,45 @@ public class PdfBookParser implements BookParser {
      * 就这么被整页扔给识别，识别再漏几句，就成了漏字。
      * 现在只按"几乎没有文字"和"乱码比例"判断。
      */
+    /**
+     * 全书统计一次：符号串（连续两个以上 ASCII 标点，如 ’()、!""!#）和英文词（连续两个以上字母）的数量。
+     * 字体编码坏的书，符号串会比英文词多得多；正常的中文书符号串个位数，正常英文书英文词是符号串的几倍。
+     */
+    private static boolean fontEncodingBroken(List<Line> lines) {
+        int punct = 0, words = 0;
+        int run = 0, wrun = 0;
+        for (Line l : lines) {
+            if (l == null || l.text == null) continue;
+            String t = l.text;
+            for (int i = 0; i < t.length(); i++) {
+                char ch = t.charAt(i);
+                if (ch < 0x80 && !Character.isLetterOrDigit(ch) && ch != ' ' && ch != '\t') {
+                    run++;
+                } else {
+                    if (run >= 2) punct++;
+                    run = 0;
+                }
+                if (ch < 0x80 && Character.isLetter(ch)) {
+                    wrun++;
+                } else {
+                    if (wrun >= 2) words++;
+                    wrun = 0;
+                }
+            }
+            if (run >= 2) punct++;
+            run = 0;
+            if (wrun >= 2) words++;
+            wrun = 0;
+        }
+        return punct >= 40 && punct > words * 2;
+    }
+
     private static boolean looksBroken(String text, boolean hasFullPageImage) {
         if (text == null) return true;
         String t = text.trim();
         if (t.isEmpty()) return true;
+        // 字体缺映射表时，PDF 库会直接把 CID 编号写成人能看的占位
+        if (t.contains("(cid:")) return true;
         int rough = 0;
         for (int i = 0; i < t.length(); i++) {
             char ch = t.charAt(i);
@@ -222,8 +456,14 @@ public class PdfBookParser implements BookParser {
             rough++;
         }
         if (rough < MIN_TEXT_LAYER_CHARS) return true;
-        if (hasFullPageImage && rough < MIN_TEXT_LAYER_CHARS * 4) return true;
+        // 整页图 + 少量字，多半是扫描件上压了一行假文字；但字够多就是真正文，别丢
+        if (hasFullPageImage && rough < 40) return true;
+        // 大片空白、只有零星几个字，说明这一层没真文字
+        if (t.length() > 40 && rough / (float) t.length() < 0.30f) return true;
         int bad = 0, total = 0;
+        java.util.HashMap<Character, Integer> freq = new java.util.HashMap<>();
+        char maxCh = 0;
+        int maxCount = 0;
         for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
             if (ch == '\n' || ch == ' ' || ch == '\t' || ch == '\r') continue;
@@ -231,8 +471,119 @@ public class PdfBookParser implements BookParser {
             if (ch >= 0xE000 && ch <= 0xF8FF) bad++;
             else if (ch == '\uFFFD') bad++;
             else if (ch < 0x20) bad++;
+            Integer c = freq.get(ch);
+            int now = c == null ? 1 : c + 1;
+            freq.put(ch, now);
+            if (now > maxCount) {
+                maxCount = now;
+                maxCh = ch;
+            }
         }
-        return total > 0 && (bad / (float) total) > BROKEN_RATIO;
+        if (total > 0 && (bad / (float) total) > BROKEN_RATIO) return true;
+        // CID 全映射到同一个符号时，整页就剩一个字符反复出现
+        if (total >= 20 && maxCount / (float) total > 0.35f) return true;
+        return false;
+    }
+
+    /** 收集全本的行。中途遇到坏页就从下一页接着扫，不让一处异常把后面所有页吞掉 */
+    private static List<Line> collectLines(PDDocument doc, int pageCount) {
+        List<Line> all = new ArrayList<>();
+        int from = 1;
+        int guard = 0;
+        while (from <= pageCount && guard++ <= pageCount + 2) {
+            GlyphStripper gs;
+            try {
+                gs = new GlyphStripper(doc);
+            } catch (Throwable e) {
+                break;
+            }
+            gs.setStartPage(from);
+            gs.setEndPage(pageCount);
+            try {
+                gs.getText(doc);
+            } catch (Throwable ignore) {
+            }
+            gs.flushPage();
+            List<Line> got = gs.lines;
+            int maxPg = from - 1;
+            for (Line l : got) {
+                if (l.page < from) continue;
+                all.add(l);
+                if (l.page > maxPg) maxPg = l.page;
+            }
+            if (maxPg >= pageCount) break;
+            from = Math.max(from + 1, maxPg + 1);
+        }
+        try {
+            dropHeadersAndFooters(all, pageHeights(doc, pageCount), pageCount);
+        } catch (Throwable ignore) {
+        }
+        return all;
+    }
+
+    private static java.util.HashMap<Integer, Float> pageHeights(PDDocument doc, int pageCount) {
+        java.util.HashMap<Integer, Float> m = new java.util.HashMap<>();
+        for (int i = 0; i < pageCount; i++) {
+            try {
+                PDPage p = doc.getPage(i);
+                // 坐标是按裁切框算的，页高也跟着用裁切框，页眉判断才准
+                float h;
+                try {
+                    h = p.getCropBox().getHeight();
+                } catch (Throwable e) {
+                    h = p.getMediaBox().getHeight();
+                }
+                m.put(i + 1, h);
+            } catch (Throwable ignore) {
+            }
+        }
+        return m;
+    }
+
+    /**
+     * 页眉页脚：多数页面都重复、位置贴页顶或页底、又是短句的，才当页眉页脚丢掉。
+     * 章节标题只在自己那一页出现，不会被误删；书眉、页码每页都有，会被清掉。
+     */
+    private static void dropHeadersAndFooters(List<Line> lines, java.util.HashMap<Integer, Float> heights, int pageCount) {
+        if (lines.size() < 30) return;
+        int need = Math.max(3, (int) (pageCount * 0.5f));
+        java.util.HashMap<String, java.util.HashSet<Integer>> pages = new java.util.HashMap<>();
+        for (Line l : lines) {
+            Float ph = heights.get(l.page);
+            if (ph == null || ph <= 0) continue;
+            if (l.y > ph * 0.12f && l.y < ph * 0.88f) continue;
+            String key = normLabel(l.text);
+            if (key.isEmpty() || key.length() > 24) continue;
+            java.util.HashSet<Integer> s = pages.get(key);
+            if (s == null) {
+                s = new java.util.HashSet<>();
+                pages.put(key, s);
+            }
+            s.add(l.page);
+        }
+        java.util.HashSet<String> kill = new java.util.HashSet<>();
+        for (java.util.Map.Entry<String, java.util.HashSet<Integer>> e : pages.entrySet()) {
+            if (e.getValue().size() >= need) kill.add(e.getKey());
+        }
+        if (kill.isEmpty()) return;
+        List<Line> keep = new ArrayList<>();
+        for (Line l : lines) {
+            if (!kill.contains(normLabel(l.text))) keep.add(l);
+        }
+        lines.clear();
+        lines.addAll(keep);
+    }
+
+    /** 去掉数字和空白后的样子，用来判断"页眉""第 3 页"这种只在数字上变化的行 */
+    private static String normLabel(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (Character.isDigit(c) || Character.isWhitespace(c)) continue;
+            sb.append(c);
+        }
+        return sb.toString();
     }
 
     private static String joinRaw(List<Line> lines) {
@@ -245,45 +596,80 @@ public class PdfBookParser implements BookParser {
     }
 
     /**
-     * 按栏重排：用行起点的横坐标找栏边界（相邻起点差超过页宽一成就算跨栏），
-     * 再按"第一栏从上到下、第二栏从上到下"输出。
+     * 页内排版：先按通栏行把页面切成若干横带，每一带内部再按横向投影分栏，
+     * 栏内自上而下。这样通栏标题不会再被塞进某一栏的中间，两栏三栏也不会交织。
      */
-    private static String orderPage(List<Line> lines) {
+    private static String orderPage(List<Line> lines, float pageH) {
         if (lines.isEmpty()) return "";
-        float maxRight = 0;
-        for (Line l : lines) if (l.x + l.width > maxRight) maxRight = l.x + l.width;
-        float pageW = Math.max(1f, maxRight);
+        float pageW = 1f;
+        float maxRight = 1f;
+        for (Line l : lines) {
+            if (l.x + l.width > maxRight) maxRight = l.x + l.width;
+        }
+        // 取右端坐标的 95 分位当页宽：偶尔一行超宽（装饰线、通栏页眉）
+        // 不能把整页宽度撑大，否则正常的双栏就判不成通栏以外的窄栏
+        float[] rights = new float[lines.size()];
+        for (int i = 0; i < lines.size(); i++) rights[i] = lines.get(i).x + lines.get(i).width;
+        java.util.Arrays.sort(rights);
+        pageW = rights[(int) ((rights.length - 1) * 0.95f)];
+        if (pageW < maxRight * 0.85f) pageW = maxRight;
+        if (pageW <= 1f) pageW = maxRight;
+        for (Line l : lines) {
+            // 横贯页面、又从左边起排的，才算通栏（标题、栏间大标题）
+            l.wide = l.width > pageW * 0.55f && l.x < pageW * 0.18f;
+        }
+        Collections.sort(lines, new Comparator<Line>() {
+            @Override
+            public int compare(Line a, Line b) {
+                if (Math.abs(a.y - b.y) > 0.5f) return a.y < b.y ? -1 : 1;
+                return a.x < b.x ? -1 : (a.x == b.x ? 0 : 1);
+            }
+        });
 
-        // 按整页横向投影找真栏边界，最多四栏。行首参差不齐不会再被误当成栏
-        int n = lines.size();
+        StringBuilder sb = new StringBuilder();
+        List<Line> band = new ArrayList<>();
+        for (Line l : lines) {
+            if (l.wide) {
+                flushBand(band, pageW, sb);
+                band.clear();
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(l.text);
+            } else {
+                band.add(l);
+            }
+        }
+        flushBand(band, pageW, sb);
+        return sb.toString();
+    }
+
+    private static void flushBand(List<Line> band, float pageW, StringBuilder sb) {
+        if (band.isEmpty()) return;
+        int n = band.size();
         float[] left = new float[n];
         float[] right = new float[n];
         for (int i = 0; i < n; i++) {
-            Line l = lines.get(i);
+            Line l = band.get(i);
             left[i] = l.x;
             right[i] = Math.max(l.x + 1f, l.x + l.width);
         }
         final int[] col = ColumnSplit.group(left, right, pageW, 4);
         Integer[] idx = new Integer[n];
         for (int i = 0; i < n; i++) idx[i] = i;
-        final List<Line> src = lines;
+        final List<Line> src = band;
         java.util.Arrays.sort(idx, new Comparator<Integer>() {
             @Override
             public int compare(Integer ia, Integer ib) {
                 if (col[ia] != col[ib]) return col[ia] < col[ib] ? -1 : 1;
                 Line a = src.get(ia);
                 Line b = src.get(ib);
-                if (a.y != b.y) return a.y < b.y ? -1 : 1;
+                if (Math.abs(a.y - b.y) > 0.5f) return a.y < b.y ? -1 : 1;
                 return a.x < b.x ? -1 : (a.x == b.x ? 0 : 1);
             }
         });
-
-        StringBuilder sb = new StringBuilder();
         for (Integer i : idx) {
             if (sb.length() > 0) sb.append('\n');
             sb.append(src.get(i).text);
         }
-        return sb.toString();
     }
 
     /** 读 PDF 书签，算出每章起始页 */
@@ -297,7 +683,7 @@ public class PdfBookParser implements BookParser {
     }
 
     private void collect(PDOutlineItem item, int depth, PDDocument doc, List<int[]> ranges, List<String> titles) {
-        if (item == null || depth > 2 || ranges.size() > 300) return;
+        if (item == null || depth > 4 || ranges.size() > 600) return;
         int page = -1;
         try {
             PDPage p = item.findDestinationPage(doc);
@@ -407,16 +793,10 @@ public class PdfBookParser implements BookParser {
             if (pw <= 0 || ph <= 0) return false;
             float pageRatio = pw / ph;
             int taken = 0;
-            for (COSName name : res.getXObjectNames()) {
+            List<PDImageXObject> imgs = new ArrayList<>();
+            collectImages(res, 0, imgs);
+            for (PDImageXObject img : imgs) {
                 if (taken >= 6) break;
-                PDXObject x = null;
-                try {
-                    x = res.getXObject(name);
-                } catch (Throwable e) {
-                    continue;
-                }
-                if (!(x instanceof PDImageXObject)) continue;
-                PDImageXObject img = (PDImageXObject) x;
                 int w = img.getWidth();
                 int h = img.getHeight();
                 if (w < 48 || h < 48) continue;
@@ -467,6 +847,35 @@ public class PdfBookParser implements BookParser {
             }
         }
         return hasFullPageImage;
+    }
+
+    /**
+     * 把一页里的位图都找出来。很多书的插图不是直接挂在页面上，而是先包在
+     * Form XObject 里再挂进来，以前只翻第一层，这类插图一张都取不到。
+     */
+    private static void collectImages(PDResources res, int depth, List<PDImageXObject> out) {
+        if (res == null || depth > 2 || out.size() > 20) return;
+        try {
+            for (COSName name : res.getXObjectNames()) {
+                PDXObject x = null;
+                try {
+                    x = res.getXObject(name);
+                } catch (Throwable e) {
+                    continue;
+                }
+                if (x instanceof PDImageXObject) {
+                    out.add((PDImageXObject) x);
+                } else if (x instanceof com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject) {
+                    try {
+                        com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject form =
+                                (com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject) x;
+                        collectImages(form.getResources(), depth + 1, out);
+                    } catch (Throwable ignore) {
+                    }
+                }
+            }
+        } catch (Throwable ignore) {
+        }
     }
 
     private static void report(String msg) {

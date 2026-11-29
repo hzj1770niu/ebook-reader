@@ -5,6 +5,7 @@ import org.xmlpull.v1.XmlPullParserFactory;
 
 import java.io.ByteArrayInputStream;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
@@ -23,6 +24,8 @@ public class EpubParser implements BookParser {
     private ImageStore images;
     private File mediaDir;
     private final Map<String, String> extracted = new HashMap<>();
+    /** 同一文件在目录里有多条（锚点级）时，按顺序记下这些条目，用于给小节的起标题 */
+    private final Map<String, java.util.List<String>> anchorTitles = new HashMap<>();
 
     @Override
     public Book parse(File file, String forcedEncoding, ImageStore images, File mediaDir)
@@ -72,6 +75,7 @@ public class EpubParser implements BookParser {
                 throw new ParseException("这个 EPUB 没有可读的正文顺序信息，可能文件损坏");
             }
 
+            final java.util.List<String[]> spineInfo = new java.util.ArrayList<>();
             for (String href : opf.spineHrefs) {
                 final String chapterPath = resolve(baseDir, href);
                 byte[] data = readEntry(chapterPath);
@@ -86,16 +90,25 @@ public class EpubParser implements BookParser {
 
                 String title = findTitle(tocTitles, href, chapterPath);
                 if (title == null) title = firstHeading(html);
+                spineInfo.add(new String[]{chapterPath, title == null ? "" : title});
                 final String chapterDir = dirOf(chapterPath);
                 final String fileTitle = title;
 
                 // 很多 EPUB 把整本塞进一个 xhtml，只按文件分章会得到一章，这里按 h1/h2 再切
                 java.util.List<String[]> parts = TextUtil.splitHtmlChapters(html);
+                java.util.List<String> anchors = anchorTitles.get(stripHash(chapterPath));
+                if (anchors == null) anchors = anchorTitles.get(stripHash(href));
+                boolean useAnchors = anchors != null && anchors.size() > 1
+                        && parts.size() >= anchors.size();
                 boolean wroteAny = false;
                 for (int pi = 0; pi < parts.size(); pi++) {
                     String partTitle = parts.get(pi)[0];
                     String body = parts.get(pi)[1];
                     boolean autoTitle = false;
+                    if (useAnchors && pi < anchors.size()) {
+                        partTitle = anchors.get(pi);
+                        autoTitle = false;
+                    }
                     if (partTitle == null || partTitle.trim().isEmpty()) {
                         autoTitle = true;
                         partTitle = (pi == 0 && fileTitle != null) ? fileTitle
@@ -115,6 +128,18 @@ public class EpubParser implements BookParser {
                 if (!wroteAny) continue;
             }
 
+            // 原版式：把原始网页、CSS、图片全解出来一份，供"按原样显示"用
+            if (mediaDir != null && !spineInfo.isEmpty()) {
+                try {
+                    // 只有真的把网页和图片解出来了，才让"原样看"可用；半截的不认账
+                    if (exportOriginal(zf, mediaDir)) {
+                        book.origDir = new File(mediaDir, "orig").getAbsolutePath();
+                        book.origPages.addAll(spineInfo);
+                    }
+                } catch (Throwable ignore) {
+                }
+            }
+
             if (book.chapters.isEmpty()) throw new ParseException("这个 EPUB 里没有提取到可读文字");
             if (book.coverPath == null) {
                 book.coverPath = findAnyCoverImage(opf, baseDir);
@@ -128,6 +153,43 @@ public class EpubParser implements BookParser {
             }
             this.zip = null;
         }
+    }
+
+    /** 把整个 EPUB 按原样解到 mediaDir/orig，WebView 直接加载里面的 xhtml，CSS 里的分栏就是几栏 */
+    private boolean exportOriginal(ZipFile zf, File mediaDir) throws IOException {
+        // 太大的书（漫画 EPUB 之类）不整体解包，免得开书就要等半天
+        long totalSize = 0;
+        for (ZipEntry e : Collections.list(zf.entries())) {
+            if (e != null && !e.isDirectory()) totalSize += Math.max(0, e.getSize());
+        }
+        if (totalSize > 250L * 1024 * 1024) return false;
+        File dir = new File(mediaDir, "orig");
+        if (!dir.isDirectory() && !dir.mkdirs()) return false;
+        int wrote = 0;
+        for (ZipEntry e : Collections.list(zf.entries())) {
+            if (e == null || e.isDirectory()) continue;
+            String name = e.getName();
+            if (name == null || name.contains("..")) continue;
+            File out = new File(dir, name);
+            File parent = out.getParentFile();
+            if (parent != null && !parent.isDirectory()) parent.mkdirs();
+            if (out.isFile() && e.getSize() > 0 && out.length() == e.getSize()) continue;
+            InputStream in = null;
+            FileOutputStream fo = null;
+            try {
+                in = zf.getInputStream(e);
+                fo = new FileOutputStream(out);
+                byte[] buf = new byte[8192];
+                int r;
+                while ((r = in.read(buf)) > 0) fo.write(buf, 0, r);
+            } catch (Throwable ignore) {
+            } finally {
+                try { if (in != null) in.close(); } catch (Throwable ignore) {}
+                try { if (fo != null) fo.close(); } catch (Throwable ignore) {}
+            }
+            if (out.isFile() && out.length() > 0) wrote++;
+        }
+        return wrote > 0;
     }
 
     // ---------------------------------------------------------------- 图片
@@ -322,6 +384,7 @@ public class EpubParser implements BookParser {
 
     private Map<String, String> readToc(String baseDir, Opf opf) {
         Map<String, String> map = new HashMap<>();
+        anchorTitles.clear();
         if (opf.navPath != null) {
             byte[] data = readEntry(resolve(baseDir, opf.navPath));
             if (data != null) parseNav(data, map);
@@ -331,6 +394,17 @@ public class EpubParser implements BookParser {
             if (data != null) parseNcx(data, map);
         }
         return map;
+    }
+
+    /** 同一文件的多条目录条目按出现顺序累积，供小节命名 */
+    private void addAnchor(String key, String title) {
+        if (key == null || title == null || title.trim().isEmpty()) return;
+        java.util.List<String> list = anchorTitles.get(key);
+        if (list == null) {
+            list = new java.util.ArrayList<>();
+            anchorTitles.put(key, list);
+        }
+        list.add(title.trim());
     }
 
     private void parseNav(byte[] data, Map<String, String> out) {
@@ -356,6 +430,7 @@ public class EpubParser implements BookParser {
                         String href = tag.substring(s, e);
                         String key = stripHash(href);
                         if (!out.containsKey(key)) out.put(key, text);
+                        addAnchor(key, text);
                     }
                 }
                 idx = end + 4;
@@ -393,6 +468,7 @@ public class EpubParser implements BookParser {
                         if (label != null && !label.isEmpty() && src != null) {
                             String key = stripHash(src);
                             if (!out.containsKey(key)) out.put(key, label);
+                            addAnchor(key, label);
                         }
                         label = null;
                         src = null;
@@ -494,5 +570,49 @@ public class EpubParser implements BookParser {
             sb.append(parts.get(i));
         }
         return sb.toString();
+    }
+
+    /**
+     * 给以前导入的书补一份原版式数据：旧版本解析时没解原始网页，只留了重排正文。
+     * 不动已经读出来的章节，只把 orig 目录和页顺序补上，阅读进度、笔记都保留。
+     */
+    public static boolean exportOriginalOnly(File file, File mediaDir, Book into) {
+        if (file == null || !file.isFile() || mediaDir == null || into == null) return false;
+        EpubParser p = new EpubParser();
+        ZipFile zf = null;
+        try {
+            zf = new ZipFile(file);
+            p.zip = zf;
+            p.mediaDir = mediaDir;
+            String opfPath = p.readContainer();
+            if (opfPath == null) {
+                for (ZipEntry e : Collections.list(zf.entries())) {
+                    if (e.getName().toLowerCase().endsWith(".opf")) {
+                        opfPath = e.getName();
+                        break;
+                    }
+                }
+            }
+            if (opfPath == null) return false;
+            String baseDir = dirOf(opfPath);
+            Opf opf = p.readOpf(opfPath);
+            if (opf.spineHrefs.isEmpty()) return false;
+            if (!p.exportOriginal(zf, mediaDir)) return false;
+            Map<String, String> tocTitles = p.readToc(baseDir, opf);
+            into.origPages.clear();
+            for (String href : opf.spineHrefs) {
+                String chapterPath = resolve(baseDir, href);
+                String title = p.findTitle(tocTitles, href, chapterPath);
+                into.origPages.add(new String[]{chapterPath, title == null ? "" : title});
+            }
+            if (into.origPages.isEmpty()) return false;
+            into.origDir = new File(mediaDir, "orig").getAbsolutePath();
+            return true;
+        } catch (Throwable e) {
+            return false;
+        } finally {
+            if (zf != null) try { zf.close(); } catch (Throwable ignore) {}
+            p.zip = null;
+        }
     }
 }

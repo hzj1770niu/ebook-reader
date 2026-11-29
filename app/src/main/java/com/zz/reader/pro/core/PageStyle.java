@@ -40,6 +40,8 @@ public class PageStyle {
     public float ttsSpeed = 1.0f;
     /** 文字层校对：文字版 PDF 每页都用本地识别再跑一遍，以识别结果为准 */
     public boolean ocrProof = false;
+    public boolean bgSpeak = true;
+    public boolean bgOcr = true;
 
     /** 复制一份同样式的快照，设置面板点"取消"时用来自个还原 */
     public void copyFrom(PageStyle o) {
@@ -64,6 +66,8 @@ public class PageStyle {
         showProgressBar = o.showProgressBar;
         ttsSpeed = o.ttsSpeed;
         ocrProof = o.ocrProof;
+        bgSpeak = o.bgSpeak;
+        bgOcr = o.bgOcr;
     }
 
     public PageStyle copy() {

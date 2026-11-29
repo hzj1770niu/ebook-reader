@@ -135,6 +135,21 @@ public class TtsPlayer {
         currentIndex = -1;
     }
 
+    /** 只念一句：读完即回调结束，用于上一句、下一句这类单步导航 */
+    public void speakSingle(List<String> sentences, int index, float speed) {
+        if (tts == null || sentences == null || sentences.isEmpty()) return;
+        if (index < 0) index = 0;
+        if (index >= sentences.size()) index = sentences.size() - 1;
+        String text = sentences.get(index);
+        if (text == null || text.trim().isEmpty()) return;
+        tts.stop();
+        tts.setSpeechRate(speed);
+        speaking = true;
+        currentIndex = index;
+        lastIndex = index;
+        tts.speak(text, TextToSpeech.QUEUE_FLUSH, new Bundle(), index + "#1");
+    }
+
     public int currentIndex() {
         return currentIndex;
     }

@@ -12,6 +12,11 @@ public final class TextUtil {
      * 小说 TXT 的写法太杂，单条正则覆盖不住：带序号的中文/阿拉伯数字、卷/章/回/节/部/篇/话，
      * 序号在后（卷一），各种前后缀（序章、楔子、番外一），括号包住的，英文 Chapter/Part/Section。
      */
+    /** 章节字样开头的强规则，允许的标题较长，网文常见「第一章 ×××××…」这种长标题 */
+    private static final Pattern STRONG_HEAD = Pattern.compile(
+            "^(第[〇零一二三四五六七八九十百千万两0-9０-９]{1,10}[章节回卷部篇集话幕]"
+                    + "|[卷章回节部篇]\\s?[〇零一二三四五六七八九十百千万两0-9０-９]{1,8})");
+
     private static final Pattern[] CHAPTER_RULES = {
             // 第X章 / 第12回 / 第００1节，允许前面有括号和“【”，后面跟章名
             Pattern.compile("^【?\\[?\\(?第[〇零一二三四五六七八九十百千万两0-9０-９]{1,10}"
@@ -31,6 +36,69 @@ public final class TextUtil {
     };
 
     private TextUtil() {
+    }
+
+    /** 这一行是不是说到句号了（句号、叹号、问号、分号、省略号、右引号收尾都算） */
+    public static boolean endsWithSentence(String line) {
+        if (line == null || line.isEmpty()) return false;
+        char c = line.charAt(line.length() - 1);
+        return "。！？；…．!?」』”\"）)】》".indexOf(c) >= 0;
+    }
+
+    /**
+     * 把"半句话就被换行打断"的文本接回整句。
+     * 识别出来的每一行末尾都带换行，句号没到就换行时，读起来一句一顿。
+     * 这里只在句号、问号、叹号收句的地方保留换行，其余换行直接接上；
+     * 短标题（十四字以内且没有标点）自己站一行，不会被并进下一段。
+     */
+    public static String joinWrappedLines(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        if (raw.indexOf('\n') < 0) return raw;
+        StringBuilder out = new StringBuilder(raw.length());
+        boolean haveLine = false;
+        for (String rawLine : raw.split("\n")) {
+            String line = rawLine.trim();
+            if (line.isEmpty()) {
+                if (out.length() > 0 && out.charAt(out.length() - 1) != '\n') out.append('\n');
+                haveLine = false;
+                continue;
+            }
+            if (!haveLine) {
+                if (out.length() > 0 && out.charAt(out.length() - 1) != '\n') out.append('\n');
+                out.append(line);
+                haveLine = true;
+                continue;
+            }
+            String prev = prevLineOf(out);
+            boolean prevEnds = endsWithSentence(prev);
+            boolean shortHeading = line.length() <= 14 && !hasAnyPunct(line);
+            if (prevEnds || shortHeading) {
+                out.append('\n');
+            } else {
+                char a = out.charAt(out.length() - 1);
+                char b = line.charAt(0);
+                if (a < 128 && b < 128 && Character.isLetterOrDigit(a) && Character.isLetterOrDigit(b)) {
+                    out.append(' ');
+                }
+            }
+            out.append(line);
+        }
+        return out.toString();
+    }
+
+    private static String prevLineOf(StringBuilder sb) {
+        int i = sb.length() - 1;
+        while (i >= 0 && sb.charAt(i) == '\n') i--;
+        int start = i;
+        while (start >= 0 && sb.charAt(start) != '\n') start--;
+        return sb.substring(start + 1, i + 1);
+    }
+
+    private static boolean hasAnyPunct(String line) {
+        for (int i = 0; i < line.length(); i++) {
+            if ("。，、；：！？…．,;:!?".indexOf(line.charAt(i)) >= 0) return true;
+        }
+        return false;
     }
 
     /** 把任意空白行结构化为段落列表，保证每段不为空串 */
@@ -142,6 +210,19 @@ public final class TextUtil {
     /** 句子切分：给逐句朗读、逐句导航用 */
     public static List<String> splitSentences(String paragraph) {
         List<String> out = new ArrayList<>();
+        for (int[] sp : sentenceSpans(paragraph)) {
+            out.add(paragraph.substring(sp[0], sp[1]));
+        }
+        return out;
+    }
+
+    /**
+     * 句子切分并保留段内字符位置，返回每句的 [起始下标, 结束下标)。
+     * 切分规则与 splitSentences 完全一致；选段、选句记笔记要用原始位置，
+     * 不能拿朗读用的合并结果，否则位置对不上正文。
+     */
+    public static List<int[]> sentenceSpans(String paragraph) {
+        List<int[]> out = new ArrayList<>();
         if (paragraph == null || paragraph.isEmpty()) return out;
         int start = 0;
         int n = paragraph.length();
@@ -169,16 +250,21 @@ public final class TextUtil {
                 }
             }
             if (end) {
-                String piece = paragraph.substring(start, i + 1).trim();
-                if (!piece.isEmpty()) out.add(piece);
+                addSpan(out, paragraph, start, i + 1);
                 start = i + 1;
             }
         }
-        if (start < n) {
-            String rest = paragraph.substring(start).trim();
-            if (!rest.isEmpty()) out.add(rest);
-        }
+        if (start < n) addSpan(out, paragraph, start, n);
         return out;
+    }
+
+    /** 去掉首尾空白后记下这一句的位置，空句不记 */
+    private static void addSpan(List<int[]> out, String s, int from, int to) {
+        int a = from;
+        int b = to;
+        while (a < b && Character.isWhitespace(s.charAt(a))) a++;
+        while (b > a && Character.isWhitespace(s.charAt(b - 1))) b--;
+        if (b > a) out.add(new int[]{a, b});
     }
 
     private static final Pattern HEADING_TAG =
@@ -382,6 +468,10 @@ public final class TextUtil {
         // 正文句子不能被当成标题：出现句号、或长度太长、或以逗号结尾的都排除
         if (t.indexOf('。') >= 0) return false;
         if (t.endsWith("，") || t.endsWith("、")) return false;
+        // 强规则优先：识别以章节序号开头的长标题，上限放宽到 60 字
+        if (t.length() <= 60 && STRONG_HEAD.matcher(t).find()
+                && t.indexOf('，') < 0 && t.indexOf('；') < 0
+                && t.indexOf('！') < 0 && t.indexOf('？') < 0) return true;
         for (Pattern rule : CHAPTER_RULES) {
             if (rule.matcher(t).matches()) return true;
         }

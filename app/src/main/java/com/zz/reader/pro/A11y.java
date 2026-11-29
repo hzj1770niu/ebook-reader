@@ -3,6 +3,7 @@ package com.zz.reader.pro;
 import android.os.Bundle;
 import android.view.View;
 import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityEvent;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -11,13 +12,20 @@ import java.util.WeakHashMap;
 /** 给控件挂“转子操作”：读屏转到“操作”时能直接选，不用先找工具栏按钮 */
 public class A11y {
 
-    public static final int SPEAK = 0x01020001;
-    public static final int ADD_BOOKMARK = 0x01020002;
-    public static final int NEXT_PAGE = 0x01020003;
-    public static final int PREV_PAGE = 0x01020004;
-    public static final int DELETE_BOOK = 0x01020005;
-    public static final int MOVE_CATEGORY = 0x01020006;
-    public static final int DELETE_BOOKMARK = 0x01020007;
+    public static final int SPEAK = R.id.a11y_speak;
+    public static final int ADD_BOOKMARK = R.id.a11y_add_bookmark;
+    public static final int NEXT_PAGE = R.id.a11y_next_page;
+    public static final int PREV_PAGE = R.id.a11y_prev_page;
+    public static final int DELETE_BOOK = R.id.a11y_delete_book;
+    public static final int MOVE_CATEGORY = R.id.a11y_move_category;
+    public static final int DELETE_BOOKMARK = R.id.a11y_delete_bookmark;
+    public static final int MARK_PARA = R.id.a11y_mark_para;
+    public static final int NOTE_PARA = R.id.a11y_note_para;
+    public static final int VIEW_NOTES = R.id.a11y_view_notes;
+    /** 选区笔记：设起点、设终点、取消起点 */
+    public static final int SEL_START = R.id.a11y_sel_start;
+    public static final int SEL_END = R.id.a11y_sel_end;
+    public static final int SEL_CLEAR = R.id.a11y_sel_clear;
 
     public static class Act {
         int id;
@@ -37,9 +45,25 @@ public class A11y {
 
     private static class Del extends View.AccessibilityDelegate {
         private final View.AccessibilityDelegate base;
+        private final Runnable onFocus;
 
         Del(View.AccessibilityDelegate base) {
+            this(base, null);
+        }
+
+        Del(View.AccessibilityDelegate base, Runnable onFocus) {
             this.base = base;
+            this.onFocus = onFocus;
+        }
+
+        @Override
+        public void sendAccessibilityEvent(View host, int eventType) {
+            if (base != null) base.sendAccessibilityEvent(host, eventType);
+            else super.sendAccessibilityEvent(host, eventType);
+            if (onFocus != null
+                    && eventType == AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED) {
+                onFocus.run();
+            }
         }
 
         @Override
@@ -73,6 +97,13 @@ public class A11y {
     }
 
     /** base 是原来那个 delegate，可以是 null；会串起来不覆盖原行为 */
+    /** 带“页末”回调的挂载：无障碍焦点落到这个节点时回调一次 */
+    public static void attachPageEnd(View v, View.AccessibilityDelegate base, Runnable onFocus, Act... acts) {
+        Del d = new Del(base, onFocus);
+        MAP.put(v, java.util.Arrays.asList(acts));
+        v.setAccessibilityDelegate(d);
+    }
+
     public static void attach(View v, View.AccessibilityDelegate base, Act... acts) {
         if (v == null || acts == null || acts.length == 0) return;
         List<Act> list = new ArrayList<>();

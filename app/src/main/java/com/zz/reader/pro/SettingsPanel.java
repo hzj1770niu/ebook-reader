@@ -30,6 +30,9 @@ public class SettingsPanel {
 
         /** 换编码后会按新编码重新读一遍文件 */
         void setEncoding(String v);
+
+        /** 发起整本云端精解析（只有 PDF 有这一步） */
+        void onCloudDoc();
     }
 
     private final Activity act;
@@ -44,8 +47,12 @@ public class SettingsPanel {
         this.cb = cb;
     }
 
+    private AlertDialog dlg;
+
     public static void show(Activity act, PageStyle style, Prefs prefs, Callback cb) {
-        new SettingsPanel(act, style, prefs, cb).build().show();
+        SettingsPanel p = new SettingsPanel(act, style, prefs, cb);
+        p.dlg = p.build();
+        p.dlg.show();
     }
 
     private AlertDialog build() {
@@ -70,14 +77,21 @@ public class SettingsPanel {
                 () -> s.bold = !s.bold);
 
         // ---- 布局
+        header(root, "朗读");
+        switchRow(root, "后台朗读", () -> s.bgSpeak ? "开启" : "关闭",
+                () -> s.bgSpeak = !s.bgSpeak);
+        note(root, "后台朗读：开启后切换至后台或锁屏时朗读继续，通知栏显示朗读状态。"
+                + "朗读导航：朗读期间显示导航按钮，可在按句与按段之间切换。"
+                + "朗读使用系统文字转语音默认语音库，勿与读屏共用，否则读屏发声会打断朗读。"
+                + "更换朗读语音库请在系统文字转语音设置中修改；读屏语音库请在本机读屏软件中切换。");
         header(root, "布局");
         numberRow(root, "左右页边距", () -> s.marginHorizontalDp + " 点", 6, 40, 2,
                 () -> s.marginHorizontalDp, v -> s.marginHorizontalDp = v);
         switchRow(root, "对齐方式", () -> s.justify ? "两端对齐" : "左对齐",
                 () -> s.justify = !s.justify);
-        note(root, "提示：连续滚动是给读屏连续朗读用的。打开后正文会一直往上滚，手动左右滑动翻页会受影响，只用手指翻页请保持关闭。"
-                + "既想左右滑动翻页、又想一路读下去，点工具栏里的朗读按钮，用软件自己的朗读。");
-        switchRow(root, "连续滚动（让读屏连续朗读一路读下去）",
+        note(root, "连续滚动：开启后全书连续排列，朗读可跨页连续进行，左右滑动翻页不再生效。"
+                + "如需保留翻页，请关闭此项，改用工具栏朗读按钮。");
+        switchRow(root, "连续滚动",
                 () -> s.continuousScroll ? "开启" : "关闭",
                 () -> s.continuousScroll = !s.continuousScroll);
         switchRow(root, "页眉（书名章节）", () -> s.showHeader ? "显示" : "隐藏",
@@ -94,31 +108,37 @@ public class SettingsPanel {
             prefs.save(s);
             cb.onThemeChanged();
         });
-        switchRow(root, "读屏念到页末自动翻页",
+        switchRow(root, "念到页末自动翻页",
                 () -> s.autoTurnOnFocus ? "开启" : "关闭",
-                () -> s.autoTurnOnFocus = !s.autoTurnOnFocus);
+                () -> {
+                    s.autoTurnOnFocus = !s.autoTurnOnFocus;
+                    // 记下这是用户自己设的，升级迁移不再改动它
+                    act.getSharedPreferences("reader_prefs_pro", android.content.Context.MODE_PRIVATE)
+                            .edit().putBoolean("auto_turn_focus_set", true).apply();
+                });
         switchRow(root, "翻页动画", () -> s.pageAnim == 0 ? "无动画" : "淡入",
                 () -> s.pageAnim = s.pageAnim == 0 ? 1 : 0);
 
         // ---- 朗读
         header(root, "朗读");
         numberRow(root, "朗读语速", () -> String.format(java.util.Locale.CHINA, "%.1f 倍", s.ttsSpeed),
-                5, 30, 1, () -> Math.round(s.ttsSpeed * 10), v -> s.ttsSpeed = v / 10f);
-        switchRow(root, "改排版时念一句提示", () -> prefs.layoutHint() ? "开启" : "关闭",
+                5, 100, 1, () -> Math.round(s.ttsSpeed * 10), v -> s.ttsSpeed = v / 10f);
+        switchRow(root, "改排版时提示", () -> prefs.layoutHint() ? "开启" : "关闭",
                 () -> prefs.setLayoutHint(!prefs.layoutHint()));
-        switchRow(root, "打开书自动朗读（同时隐藏工具栏）", () -> s.autoSpeak ? "开启" : "关闭",
+        switchRow(root, "自动朗读并隐藏工具栏", () -> s.autoSpeak ? "开启" : "关闭",
                 () -> s.autoSpeak = !s.autoSpeak);
-        switchRow(root, "音量键翻页", () -> s.volumeTurn ? "开启" : "关闭",
+        switchRow(root, "音量键朗读导航", () -> s.volumeTurn ? "开启" : "关闭",
                 () -> s.volumeTurn = !s.volumeTurn);
         switchRow(root, "阅读时屏幕常亮", () -> s.keepScreenOn ? "开启" : "关闭",
                 () -> s.keepScreenOn = !s.keepScreenOn);
 
         // ---- 文件
         header(root, "文件");
-        switchRow(root, "文字层校对（PDF 每页重新识别）", () -> s.ocrProof ? "开启" : "关闭",
+        switchRow(root, "文字层校对（PDF 逐页重新识别）", () -> s.ocrProof ? "开启" : "关闭",
                 () -> s.ocrProof = !s.ocrProof);
-        note(root, "提示：文字版 PDF 的文字层有时本身就带错字，打开校对以后每页都用本地识别重跑一遍，"
-                + "以识别结果为准，错字会少，但第一次打开会慢不少（每页一两秒）。");
+        note(root, "提示：文字版 PDF 的文字层可能带有错字，打开后每页会重新识别，以识别结果为准，首次较慢。");
+        button(root, "整本云端精解析（PDF）", cb::onCloudDoc);
+        note(root, "整本交给百度文档解析，按页扣额度；中途退出下次进来接着查，不会重复交。");
         switchRow(root, "TXT 文字编码", cb::encoding, () -> {
             String[] all = Prefs.ENCODINGS;
             String cur = cb.encoding();
@@ -132,6 +152,11 @@ public class SettingsPanel {
             cb.setEncoding(all[(idx + 1) % all.length]);
         });
 
+        // ---- 帮助与反馈
+        header(root, "帮助与反馈");
+        button(root, "问题反馈（发送邮件）", () -> Feedback.send(act));
+        note(root, "打开系统邮件应用，收件人、主题与模板已预填，补充问题描述后即可发送。");
+
         ScrollView sv = new ScrollView(act);
         sv.addView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -140,7 +165,10 @@ public class SettingsPanel {
         return new AlertDialog.Builder(act)
                 .setTitle("阅读设置")
                 .setView(sv)
-                .setPositiveButton("完成", (d, w) -> cb.onLayoutChanged())
+                .setPositiveButton("完成", (d, w) -> {
+                    prefs.save(s);
+                    cb.onLayoutChanged();
+                })
                 .setNegativeButton("取消", (d, w) -> {
                     s.copyFrom(snapshot);
                     prefs.save(s);
@@ -171,6 +199,19 @@ public class SettingsPanel {
             default:
                 return "白底黑字";
         }
+    }
+
+    /** 一个可点的按钮条目 */
+    private void button(LinearLayout parent, String text, Runnable click) {
+        Button b = new Button(act);
+        b.setText(text);
+        b.setMinHeight(dp(52));
+        b.setOnClickListener(v -> {
+            // 先关掉设置面板，免得新弹窗压在它上面，读屏摸不到
+            if (dlg != null) try { dlg.dismiss(); } catch (Throwable ignore) {}
+            click.run();
+        });
+        parent.addView(b);
     }
 
     /** 一行说明文字，读屏能读到 */
@@ -260,6 +301,8 @@ public class SettingsPanel {
         btn.setContentDescription(label + "，当前 " + valueText.get());
         btn.setOnClickListener(v -> {
             action.run();
+            // 开关类设置点一下立即落盘，避免关闭面板后又被旧值覆盖
+            prefs.save(s);
             btn.setText(label + "：" + valueText.get());
             btn.setContentDescription(label + "，当前 " + valueText.get());
             btn.announceForAccessibility(label + " " + valueText.get());

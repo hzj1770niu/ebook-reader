@@ -108,19 +108,19 @@ public class UpdateChecker {
                     if (silent) return;
                     new AlertDialog.Builder(act)
                             .setTitle("检查更新")
-                            .setMessage("没能连上更新服务器，稍后再试一次。")
-                            .setPositiveButton("知道了", null)
+                            .setMessage("无法连接更新服务器，请稍后重试。")
+                            .setPositiveButton("关闭", null)
                             .show();
                     return;
                 }
                 int nc = o.optInt("versionCode", -1);
                 String nn = o.optString("versionName", "");
-                String notes = o.optString("changelog", "");
+                String notes = logOf(o);
                 if (nc <= BuildConfig.VERSION_CODE) {
                     if (silent) return;
                     new AlertDialog.Builder(act)
                             .setTitle("已经是最新版本")
-                            .setMessage("当前 " + BuildConfig.VERSION_NAME + "，服务器上是 " + nn + "。")
+                            .setMessage("当前版本 " + BuildConfig.VERSION_NAME + "，服务器版本 " + nn + "。")
                             .setPositiveButton("好", null)
                             .show();
                     return;
@@ -128,13 +128,23 @@ public class UpdateChecker {
                 String body = onlyNewer(notes, BuildConfig.VERSION_NAME);
                 if (body.isEmpty()) body = notes == null ? "" : notes.trim();
                 if (body.isEmpty()) body = "新版本 " + nn + "。";
-                if (body.length() > 900) body = body.substring(0, 900) + "……";
+                if (body.length() > 6000) body = body.substring(0, 6000) + "……";
                 final String link = o.optString("apkUrl", "");
                 final String sha = o.optString("sha256", "");
+                final String relPage = o.optString("releasePage", "");
+                // 跨好几个版本时日志会很长，用能滚的文本框装，别截掉
+                final android.widget.TextView tv = new android.widget.TextView(act);
+                tv.setText("当前 " + BuildConfig.VERSION_NAME + "。\n\n" + body);
+                tv.setTextSize(14);
+                int pad = (int) (16 * act.getResources().getDisplayMetrics().density);
+                tv.setPadding(pad, pad / 2, pad, pad / 2);
+                tv.setTextIsSelectable(true);
+                final android.widget.ScrollView sv = new android.widget.ScrollView(act);
+                sv.addView(tv);
                 new AlertDialog.Builder(act)
                         .setTitle("发现新版本 " + nn)
-                        .setMessage("当前 " + BuildConfig.VERSION_NAME + "。\n\n" + body)
-                        .setPositiveButton("下载并安装", (d, w) -> UpdateInstaller.start(act, nn, link, sha))
+                        .setView(sv)
+                        .setPositiveButton("下载并安装", (d, w) -> UpdateInstaller.start(act, nn, link, sha, relPage))
                         .setNegativeButton("以后再说", null)
                         .show();
             });
@@ -209,6 +219,14 @@ public class UpdateChecker {
         }
     }
 
+    /** 优先用带全部版本段的日志；旧清单只有单版摘要时退回那一项 */
+    static String logOf(JSONObject o) {
+        if (o == null) return "";
+        String all = o.optString("changelogAll", "");
+        if (all.trim().length() > 0) return all;
+        return o.optString("changelog", "");
+    }
+
     /** 只取比当前版本高的那些段的更新日志 */
     static String onlyNewer(String changelog, String currentVersion) {
         if (changelog == null) return "";
@@ -257,8 +275,8 @@ public class UpdateChecker {
             for (String src : MANIFESTS) {
                 try {
                     JSONObject o = fetch(src);
-                    if (o != null && o.optString("changelog", "").trim().length() > 0) {
-                        cl = o.optString("changelog", "");
+                    if (o != null && logOf(o).trim().length() > 0) {
+                        cl = logOf(o);
                         break;
                     }
                 } catch (Throwable ignore) {
@@ -269,11 +287,12 @@ public class UpdateChecker {
                 if (act.isFinishing()) return;
                 String text;
                 if (all == null || all.trim().isEmpty()) {
-                    text = "没能读到更新日志，检查一下网络再试。";
+                    text = "未能获取更新日志，请检查网络后重试。";
                 } else {
                     text = onlyNewer(all, BuildConfig.VERSION_NAME);
-                    if (text.isEmpty()) text = sectionOf(all, BuildConfig.VERSION_NAME);
-                    if (text.isEmpty()) text = all;
+                    if (text.isEmpty()) {
+                        text = "当前版本 " + BuildConfig.VERSION_NAME + " 已是最新版本，没有更高版本的更新内容。";
+                    }
                 }
                 new AlertDialog.Builder(act)
                         .setTitle("更新日志")
@@ -286,7 +305,7 @@ public class UpdateChecker {
 
     private static void openLink(Activity act, String url) {
         if (url == null || url.isEmpty()) {
-            Toast.makeText(act, "清单里没有下载地址", Toast.LENGTH_SHORT).show();
+            Toast.makeText(act, "更新清单中缺少下载地址", Toast.LENGTH_SHORT).show();
             return;
         }
         try {

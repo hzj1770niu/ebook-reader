@@ -15,6 +15,8 @@ import android.widget.Button;
 import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.EditText;
+import android.widget.ScrollView;
+import com.zz.reader.pro.core.PageStyle;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.RadioButton;
@@ -31,6 +33,8 @@ import java.util.List;
 public class MainActivity extends Activity {
 
     private static final int REQ_PICK = 2001;
+    private static final int REQ_CFG_EXPORT = 2002;
+    private static final int REQ_CFG_IMPORT = 2003;
 
     private ListView list;
     private TextView empty;
@@ -43,10 +47,15 @@ public class MainActivity extends Activity {
     private String filterCat = "";
     private boolean selecting = false;
     private final java.util.LinkedHashSet<String> sel = new java.util.LinkedHashSet<>();
+    /** 未完成导出任务的提示，一次会话只问一遍 */
+    private boolean taskAsked = false;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        CrashLog.install(getApplicationContext());
+        // 上一次闪退的原因在下次进入时说明一次，便于定位
+        String lastCrash = CrashLog.take(this);
         setContentView(R.layout.activity_library);
         com.zz.reader.pro.core.AppCtx.init(this);
         store = new RecentStore(this);
@@ -73,7 +82,24 @@ public class MainActivity extends Activity {
         adapter = new BookAdapter();
         list.setAdapter(adapter);
         reload();
+        // 带配置的本机版：首次启动把内置的 Key 写进本地设置；公开发布版这里两个值是空的，什么也不做。
+        // 写进本地以后一律读本地那份，所以以后装空配置的包升级，配置不会被清掉。
+        Prefs pre0 = new Prefs(this);
+        if (pre0.onlineAk().isEmpty() && OnlineConfig.AK != null && !OnlineConfig.AK.isEmpty()) {
+            pre0.setOnlineAk(OnlineConfig.AK);
+            pre0.setOnlineSk(OnlineConfig.SK);
+            pre0.setOnlineEnabled(true);
+        }
+
         boolean firstRun = showFirstRunNotice();
+        if (lastCrash != null) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() ->
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle("上次异常")
+                            .setMessage(lastCrash)
+                            .setPositiveButton("关闭", null)
+                            .show());
+        }
         if (!firstRun) {
             // 等界面画出来再查，避免拖慢启动
             new android.os.Handler(android.os.Looper.getMainLooper())
@@ -141,13 +167,15 @@ public class MainActivity extends Activity {
                 "text/html",
                 "application/rtf",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                "application/vnd.ms-excel",
                 "application/x-fictionbook+xml",
                 "application/pdf"
         });
         try {
             startActivityForResult(i, REQ_PICK);
         } catch (Exception e) {
-            Toast.makeText(this, "这台手机没有可用的文件选择器", Toast.LENGTH_LONG).show();
+            Toast.makeText(this, "未找到可用的文件选择器", Toast.LENGTH_LONG).show();
         }
     }
 
@@ -164,7 +192,7 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** 书库设置：退出软件挪到这里，另外放版本和支持格式的说明 */
+    /** 书库设置：退出应用挪到这里，另外放版本和支持格式的说明 */
     private void showSettings() {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -196,7 +224,7 @@ public class MainActivity extends Activity {
         auto.setMinHeight(dp(52));
         auto.setOnCheckedChangeListener((b, on) -> {
             prefs.setAutoCheckUpdate(on);
-            Toast.makeText(this, on ? "以后启动会自动检查更新" : "以后启动不再自动检查更新",
+            Toast.makeText(this, on ? "已开启启动时检查更新" : "已关闭启动时检查更新",
                     Toast.LENGTH_SHORT).show();
         });
         box.addView(auto);
@@ -207,14 +235,14 @@ public class MainActivity extends Activity {
         addLib.setMinHeight(dp(52));
         addLib.setOnCheckedChangeListener((b, on) -> {
             prefs.setAddToLibrary(on);
-            Toast.makeText(this, on ? "打开文档会加入书库" : "打开文档只当查看器，不加入书库",
+            Toast.makeText(this, on ? "已开启：打开文档时加入书库" : "已关闭：打开文档时不加入书库",
                     Toast.LENGTH_SHORT).show();
         });
         box.addView(addLib);
 
         TextView addLibNote = new TextView(this);
         addLibNote.setTextSize(13);
-        addLibNote.setText("关掉以后，从文件管理器打开文档只当查看器用，不写进书库，也不记阅读进度。");
+        addLibNote.setText("关闭后仅作为文档查看器，不写入书库，不记录阅读进度。");
         addLibNote.setFocusable(true);
         addLibNote.setPadding(0, 0, 0, dp(8));
         box.addView(addLibNote);
@@ -227,10 +255,29 @@ public class MainActivity extends Activity {
 
         TextView clearNote = new TextView(this);
         clearNote.setTextSize(13);
-        clearNote.setText("从网络书库读的书、从文件管理器打开时留下的副本都放在缓存里，清掉不影响书库里的书。");
+        clearNote.setText("清除缓存不影响书库中的书籍。");
         clearNote.setFocusable(true);
         clearNote.setPadding(0, 0, 0, dp(8));
         box.addView(clearNote);
+
+        Button clearOcr = new Button(this);
+        clearOcr.setText("清除已识别图书");
+        clearOcr.setMinHeight(dp(52));
+        clearOcr.setOnClickListener(v -> confirmClearOcr());
+        box.addView(clearOcr);
+
+        TextView ocrClearNote = new TextView(this);
+        ocrClearNote.setTextSize(13);
+        ocrClearNote.setText("仅清除识别文字，书籍、封面、阅读进度与书签均保留。");
+        ocrClearNote.setFocusable(true);
+        ocrClearNote.setPadding(0, 0, 0, dp(8));
+        box.addView(ocrClearNote);
+
+        Button online = new Button(this);
+        online.setText("识别设置（本地 / 在线 / 云端）");
+        online.setMinHeight(dp(52));
+        online.setOnClickListener(v -> showOnlineSettings());
+        box.addView(online);
 
         Button check = new Button(this);
         check.setText("检查更新");
@@ -250,8 +297,27 @@ public class MainActivity extends Activity {
         log.setOnClickListener(v -> showChangelog());
         box.addView(log);
 
+        Button backExp = new Button(this);
+        backExp.setText("导出配置备份");
+        backExp.setMinHeight(dp(52));
+        backExp.setOnClickListener(v -> Backup.askExport(this));
+        box.addView(backExp);
+
+        Button backImp = new Button(this);
+        backImp.setText("导入配置备份");
+        backImp.setMinHeight(dp(52));
+        backImp.setOnClickListener(v -> Backup.askImport(this));
+        box.addView(backImp);
+
+        TextView backNote = new TextView(this);
+        backNote.setTextSize(13);
+        backNote.setText("备份包含阅读设置、书库分类与网络书源，不含书籍文件与识别缓存。");
+        backNote.setFocusable(true);
+        backNote.setPadding(0, 0, 0, dp(8));
+        box.addView(backNote);
+
         Button quit = new Button(this);
-        quit.setText("退出软件");
+        quit.setText("退出应用");
         quit.setMinHeight(dp(52));
         quit.setOnClickListener(v -> confirmQuit());
         box.addView(quit);
@@ -282,41 +348,241 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("使用声明")
-                .setMessage("本应用由【站在树上的牛】个人制作使用，禁止出售、向他人收取任何费用，"
-                        + "出于方便使用的目的对外分发。\n\n"
-                        + "本应用联网仅用于检查软件更新，所有数据仅保存在本机，不会上传到任何服务器。")
+                .setMessage("本应用由【站在树上的牛】个人制作使用，禁止出售和向他人收费。\n\n"
+                        + "联网只用于检查更新和你自己填了 Key 的在线识别；不填 Key 时数据只在本机。")
                 .setPositiveButton("确定", null)
                 .setCancelable(true)
                 .show();
         return true;
     }
 
-    /** 只留当前这一版的更新日志 */
-    private static final String CHANGELOG_NOW = "6.6\n"
-            + "修小字和标点被吞：连通块过滤从十四降到五，句号逗号不再整行丢掉；检测框按行高外扩再裁图，字头字尾不再被切\n"
-            + "修一行被切成几块各自识别：同高度、挨得近的框先合回一行再裁图，不再只认半行\n"
-            + "修长行被压扁：一行超过一千六百像素宽就分几段识别再拼接，不再硬缩\n"
-            + "整页横放的扫描件自动转九十度再认；认不出字会把原因报出来，不再悄悄返回空\n"
-            ;
-
     /** 关于软件：作者与两条声明 */
     private void showAbout() {
         String text = "电子书阅读器 " + BuildConfig.VERSION_NAME + "\n\n"
                 + "本应用由【站在树上的牛】个人制作使用，禁止出售、向他人收取任何费用，"
                 + "出于方便使用的目的对外分发。\n\n"
-                + "本应用联网仅用于检查软件更新，所有数据仅保存在本机，不会上传到任何服务器。";
+                + "联网仅用于检查软件更新，数据仅保存在本机。";
         new AlertDialog.Builder(this)
                 .setTitle("关于软件")
                 .setMessage(text)
+                .setPositiveButton("问题反馈", (d, w) -> Feedback.send(this))
+                .setNegativeButton("关闭", null)
+                .show();
+    }
+
+    /** 识别设置：本地、在线、云端，全收在这一处，首层不再零散摆 */
+    private void showOnlineSettings() {
+        final Prefs prefs = new Prefs(this);
+        final PageStyle st = prefs.style();
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        int pad = dp(18);
+        box.setPadding(pad, pad, pad, dp(8));
+
+        // ---- 本地
+        box.addView(section("本地识别"));
+        box.addView(noteText("不联网、不上传。水印过滤与双栏排版默认开启，无需另行设置。"));
+
+        final CheckBox proof = new CheckBox(this);
+        proof.setText("文字层校对（PDF 逐页重新识别）");
+        proof.setChecked(st.ocrProof);
+        proof.setMinHeight(dp(52));
+        box.addView(proof);
+        box.addView(noteText("文字版 PDF 自带的文字层可能带错字，开了就以识别结果为准，第一次会慢。"));
+
+        final CheckBox bgOcr = new CheckBox(this);
+        bgOcr.setText("文字识别在后台继续");
+        bgOcr.setChecked(prefs.ocrBg());
+        bgOcr.setMinHeight(dp(52));
+        box.addView(bgOcr);
+        box.addView(noteText("开启后，离开本书或切换到后台时识别任务继续进行，通知栏显示识别状态；"
+                + "关闭后，离开本书即停止识别，未完成的页面保持待识别状态，下次打开时继续。"));
+
+        // ---- 在线
+        box.addView(section("在线识别"));
+        box.addView(noteText("填自己申请的 Key，只存本机。不填就全部在本地认。"));
+
+        final EditText ak = new EditText(this);
+        ak.setHint("API Key");
+        ak.setSingleLine(true);
+        ak.setText(prefs.onlineAk());
+        ak.setContentDescription("API Key");
+        box.addView(ak);
+
+        final EditText sk = new EditText(this);
+        sk.setHint("Secret Key");
+        sk.setSingleLine(true);
+        sk.setText(prefs.onlineSk());
+        sk.setContentDescription("Secret Key");
+        box.addView(sk);
+
+        final CheckBox on = new CheckBox(this);
+        on.setText("开启在线识别");
+        on.setChecked(prefs.onlineEnabled());
+        on.setMinHeight(dp(52));
+        box.addView(on);
+
+        final CheckBox precise = new CheckBox(this);
+        precise.setText("高精度（识别准确度更高，额度消耗加倍）");
+        precise.setChecked(prefs.onlinePrecise());
+        precise.setMinHeight(dp(52));
+        box.addView(precise);
+
+        final CheckBox loc = new CheckBox(this);
+        loc.setText("含位置版（逐行返回坐标，便于双栏分栏）");
+        loc.setChecked(prefs.onlineWithLoc());
+        loc.setMinHeight(dp(52));
+        box.addView(loc);
+
+        final CheckBox localLay = new CheckBox(this);
+        localLay.setText("在线识别后，使用本机版面模型分栏");
+        localLay.setChecked(prefs.onlineLocalLayout());
+        localLay.setMinHeight(dp(52));
+        box.addView(localLay);
+        box.addView(noteText("文字识别由百度完成，分栏、合行、接句仍由本机处理，多栏页读法与本地识别一致。"
+                + "开了会强制用含位置版，按每页一次扣额度。"));
+
+        final CheckBox all = new CheckBox(this);
+        all.setText("整本识别都走在线");
+        all.setChecked(prefs.onlineAll());
+        all.setMinHeight(dp(52));
+        box.addView(all);
+
+        final EditText usedEd = new EditText(this);
+        usedEd.setHint("本月已用次数");
+        usedEd.setSingleLine(true);
+        usedEd.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        usedEd.setText(String.valueOf(prefs.onlineUsedThisMonth()));
+        usedEd.setContentDescription("本月已用次数");
+        box.addView(usedEd);
+
+        final CheckBox quotaOut = new CheckBox(this);
+        quotaOut.setText("本月次数已用完，仅使用本地识别");
+        quotaOut.setChecked(prefs.onlineQuotaOut());
+        quotaOut.setMinHeight(dp(52));
+        box.addView(quotaOut);
+        box.addView(noteText("百度未开放额度查询，请按控制台已用次数填写。额度用尽时自动勾选本月已用完，下月自动解除。"));
+
+        LinearLayout cfgRow = new LinearLayout(this);
+        cfgRow.setOrientation(LinearLayout.HORIZONTAL);
+        Button cfgOut = new Button(this);
+        cfgOut.setText("导出配置");
+        cfgOut.setContentDescription("导出在线识别配置到文件");
+        cfgOut.setOnClickListener(v -> exportOnlineConfig());
+        Button cfgIn = new Button(this);
+        cfgIn.setText("导入配置");
+        cfgIn.setContentDescription("从文件导入在线识别配置");
+        cfgIn.setOnClickListener(v -> importOnlineConfig());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(0,
+                LinearLayout.LayoutParams.WRAP_CONTENT, 1f);
+        cfgRow.addView(cfgOut, lp);
+        cfgRow.addView(cfgIn, new LinearLayout.LayoutParams(lp));
+        box.addView(cfgRow);
+        box.addView(noteText("导出的文件只含 API Key、Secret Key 与若干开关，不含本月用量。"
+                + "清除应用数据或更换设备前先行导出，需要时导入即可，无需手工录入。"
+                + "该文件等同于账号凭证，请勿转发给他人。"));
+
+        // ---- 云端
+        box.addView(section("云端精解析"));
+        box.addView(noteText("整本 PDF 交给百度文档解析，按页扣额度。入口位于阅读页的「重新识别」菜单或阅读设置中，此处不发起请求。"));
+
+        Button selfTest = new Button(this);
+        selfTest.setText("识别自检（确认版面模型是否运行）");
+        selfTest.setMinHeight(dp(52));
+        selfTest.setOnClickListener(v -> showSelfCheck());
+        box.addView(selfTest);
+
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        new AlertDialog.Builder(this)
+                .setTitle("识别设置")
+                .setView(sv)
+                .setPositiveButton("保存", (d, w) -> {
+                    prefs.setOnlineAk(ak.getText().toString());
+                    prefs.setOnlineSk(sk.getText().toString());
+                    boolean ok = on.isChecked();
+                    prefs.setOnlineEnabled(ok
+                            && com.zz.reader.pro.core.OnlineOcr.looksConfigured(
+                                    prefs.onlineAk(), prefs.onlineSk()));
+                    prefs.setOnlinePrecise(precise.isChecked());
+                    prefs.setOnlineAll(all.isChecked() && prefs.onlineEnabled());
+                    prefs.setOnlineQuotaOut(quotaOut.isChecked());
+                    // 通用档没得选，一定带位置；只有高精度才允许关掉换额度
+                    prefs.setOnlineWithLoc(!precise.isChecked() || loc.isChecked() || localLay.isChecked());
+                    prefs.setOnlineLocalLayout(localLay.isChecked() && prefs.onlineEnabled());
+                    prefs.setScanAutoRead(true);
+                    // 拍照识别已移除，不再保存清晰度增强开关
+                    prefs.setOcrBg(bgOcr.isChecked());
+                    st.ocrProof = proof.isChecked();
+                    prefs.save(st);
+                    String n = usedEd.getText().toString().trim();
+                    if (!n.isEmpty()) {
+                        try {
+                            prefs.setOnlineUsed(Integer.parseInt(n));
+                        } catch (Throwable ignore) {
+                        }
+                    }
+                    announce(ok ? "识别设置已保存，在线识别已开启" : "识别设置已保存，在线识别已关闭");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** 识别自检：模型文件在不在、版面分析到底跑没跑、上次认出了几块 */
+    private void showSelfCheck() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("本地识别模型：");
+        sb.append(assetExists("ocr/det5.onnx") && assetExists("ocr/rec5.onnx")
+                && assetExists("ocr/cls.onnx") ? "文件都在" : "有文件缺失");
+        sb.append("\n版面分析模型：");
+        sb.append(assetExists("ocr/layout.onnx") ? "文件在（约 72M）" : "文件缺失");
+        sb.append("\n\n上一次版面分析：");
+        String last = com.zz.reader.pro.core.SelfCheck.lastLayout();
+        sb.append(last.isEmpty() ? "暂无记录。请先打开一本扫描版 PDF，完成一次识别后返回查看。" : last);
+        String err = com.zz.reader.pro.core.OcrEngine.lastError;
+        sb.append("\n\n上一次识别报错：");
+        sb.append(err == null || err.trim().isEmpty() ? "无" : err);
+        sb.append("\n\n版面分析失败时将退回按横竖投影分栏，文字仍可识别，多栏段落顺序可能略有偏差。");
+        new AlertDialog.Builder(this)
+                .setTitle("识别自检")
+                .setMessage(sb.toString())
                 .setPositiveButton("关闭", null)
                 .show();
     }
 
-    /** 软件简介：支持格式、怎么读、怎么听、识别与网络书库，都收在这一处 */
+    private boolean assetExists(String path) {
+        try {
+            getAssets().open(path).close();
+            return true;
+        } catch (Throwable e) {
+            return false;
+        }
+    }
+
+    private TextView section(String t) {
+        TextView tv = new TextView(this);
+        tv.setText(t);
+        tv.setTextSize(16);
+        tv.setPadding(0, dp(10), 0, dp(4));
+        tv.setFocusable(true);
+        return tv;
+    }
+
+    private TextView noteText(String t) {
+        TextView tv = new TextView(this);
+        tv.setText(t);
+        tv.setTextSize(13);
+        tv.setFocusable(true);
+        tv.setPadding(0, 0, 0, dp(8));
+        return tv;
+    }
+
     private void showIntro() {
         String text = "支持格式\n"
                 + "EPUB、Kindle 的 MOBI / AZW3 / AZW / PRC、PDF（文字版与扫描版）、"
-                + "TXT、FB2、HTML、RTF、DOCX。TXT 自动识别编码，不乱码。\n\n"
+                + "TXT、FB2、HTML、RTF、DOCX、XLSX。TXT 自动识别编码，避免乱码。\n\n"
                 + "阅读\n"
                 + "左右点按可以翻页，也可以单指滑动、双指滑动；分页与连续滚动在阅读界面的设置里切。\n\n"
                 + "朗读\n"
@@ -324,7 +590,9 @@ public class MainActivity extends Activity {
                 + "扫描版 PDF\n"
                 + "文字在手机本地识别，不联网、不上传，用开源的 PP-OCRv5 模型。"
                 + "颠倒的页先转正，倾斜的行先摆平，两栏三栏按栏拼回。"
-                + "打开书时不做识别，书先秒开，后台一页一页补文字，结果按页存下来，下次不用重认。\n\n"
+                + "打开书时不立即识别，先快速打开，再于后台逐页补充文字；结果按页保存，再次打开无需重新识别。\n\n"
+                + "Excel 表格\n"
+                + "每个工作表一章，先念表头，再按行念“列名 内容”，一行一段，可逐行移动收听。\n\n"
                 + "网络书库\n"
                 + "支持 SMB 与标准 WebDAV。读回来的文件放在缓存里，设置里可以清除缓存。";
         new AlertDialog.Builder(this)
@@ -339,7 +607,7 @@ public class MainActivity extends Activity {
         UpdateChecker.showChangelog(this);
     }
 
-    /** 退出软件：界面先撤掉回桌面，后台再释放识别占的内存，最后结束进程 */
+    /** 退出应用：界面先撤掉回桌面，后台再释放识别占的内存，最后结束进程 */
     private void quitNow() {
         for (android.app.Dialog dlg : openDialogs) {
             try { dlg.dismiss(); } catch (Throwable ignore) {}
@@ -353,13 +621,13 @@ public class MainActivity extends Activity {
         }, "quit").start();
     }
 
-    /** 退出软件：先确认一次，确认后结束所有界面并结束进程 */
+    /** 退出应用：先确认一次，确认后结束所有界面并结束进程 */
     private final java.util.List<android.app.Dialog> openDialogs = new java.util.ArrayList<>();
 
     private void confirmQuit() {
         AlertDialog quitDialog = new AlertDialog.Builder(this)
-                .setTitle("退出电子书阅读器")
-                .setMessage("确定退出电子书阅读器吗？阅读进度已经保存。")
+                .setTitle("退出应用")
+                .setMessage("确定退出吗？进度已保存。")
                 .setPositiveButton("退出", (d, w) -> quitNow())
                 .setNegativeButton("取消", null)
                 .create();
@@ -370,7 +638,7 @@ public class MainActivity extends Activity {
     private void confirmRemove(RecentStore.Item it) {
         new AlertDialog.Builder(this)
                 .setTitle("移除这本书记录")
-                .setMessage("只是从最近列表里移除，手机里的原文件不会被删。要移除《" + it.title + "》吗？")
+                .setMessage("仅从最近列表移除，手机中的原文件不会被删除。要移除《" + it.title + "》吗？")
                 .setPositiveButton("移除", (d, w) -> {
                     store.remove(it.uri);
                     reload();
@@ -380,9 +648,88 @@ public class MainActivity extends Activity {
                 .show();
     }
 
+    private static void deleteTree(java.io.File f) {
+        if (f == null) return;
+        if (f.isDirectory()) {
+            java.io.File[] ls = f.listFiles();
+            if (ls != null) for (java.io.File c : ls) deleteTree(c);
+        }
+        f.delete();
+    }
+
+    private void exportOnlineConfig() {
+        try {
+            Intent it = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            it.addCategory(Intent.CATEGORY_OPENABLE);
+            it.setType("application/json");
+            it.putExtra(Intent.EXTRA_TITLE, "在线识别配置.json");
+            startActivityForResult(it, REQ_CFG_EXPORT);
+        } catch (Throwable e) {
+            announce("无法打开保存界面");
+        }
+    }
+
+    private void importOnlineConfig() {
+        try {
+            Intent it = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            it.addCategory(Intent.CATEGORY_OPENABLE);
+            it.setType("*/*");
+            startActivityForResult(it, REQ_CFG_IMPORT);
+        } catch (Throwable e) {
+            announce("无法打开文件选择界面");
+        }
+    }
+
     @Override
     protected void onActivityResult(int requestCode, int resultCode, Intent data) {
         super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == REQ_CFG_EXPORT) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            try (java.io.OutputStream os = getContentResolver().openOutputStream(data.getData())) {
+                if (os == null) throw new Exception("写不进去");
+                os.write(com.zz.reader.pro.core.OnlinePrefsIO.toJson(new Prefs(this)).getBytes("UTF-8"));
+                os.flush();
+                announce("已导出在线识别配置");
+            } catch (Throwable e) {
+                String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                announce("导出配置失败：" + why);
+            }
+            return;
+        }
+        if (requestCode == REQ_CFG_IMPORT) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            try (java.io.InputStream in = getContentResolver().openInputStream(data.getData())) {
+                if (in == null) throw new Exception("读不到文件");
+                java.io.ByteArrayOutputStream bo = new java.io.ByteArrayOutputStream();
+                byte[] buf = new byte[8192];
+                int n;
+                while ((n = in.read(buf)) > 0) bo.write(buf, 0, n);
+                String msg = com.zz.reader.pro.core.OnlinePrefsIO.apply(new Prefs(this),
+                        new String(bo.toByteArray(), "UTF-8"));
+                announce(msg + "，重新打开设置即可看到");
+            } catch (Throwable e) {
+                String why = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                announce("导入配置失败：" + why);
+            }
+            return;
+        }
+        if (requestCode == Backup.REQ_EXPORT) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            boolean ok = Backup.write(this, data.getData());
+            announce(ok ? "配置已导出" : "导出配置失败");
+            return;
+        }
+        if (requestCode == Backup.REQ_IMPORT) {
+            if (resultCode != RESULT_OK || data == null || data.getData() == null) return;
+            int n = Backup.read(this, data.getData());
+            if (n <= 0) {
+                announce("不是有效的配置文件");
+                return;
+            }
+            announce("已导入 " + n + " 项配置，重新打开设置即可生效");
+            reload();
+            return;
+        }
         if (requestCode == REQ_PICK && resultCode == RESULT_OK && data != null && data.getData() != null) {
             Uri uri = data.getData();
             try {
@@ -397,6 +744,59 @@ public class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         reload();
+        checkUnfinishedExport();
+    }
+
+    /** 上次导出没跑完（进程被杀、强制停止、手机关机）：进门就问一句，接着导还是删掉 */
+    private void checkUnfinishedExport() {
+        if (taskAsked) return;
+        if (EpubExportService.running) return;
+        com.zz.reader.pro.core.EpubTask.Info t = com.zz.reader.pro.core.EpubTask.unfinished(this);
+        if (t == null) return;
+        taskAsked = true;
+        String name = t.title == null || t.title.trim().isEmpty() ? "上次那本书" : "《" + t.title.trim() + "》";
+        String prog = t.total > 0 ? "已识别 " + t.done + " / " + t.total + " 页。" : "";
+        new AlertDialog.Builder(this)
+                .setTitle("有未完成的导出任务")
+                .setMessage(name + "上次导出未完成。\n" + prog
+                        + "继续导出将沿用已识别的页面，无需重新识别；也可选择重新开始或删除记录。")
+                .setPositiveButton("继续导出", (d, w) -> resumeTask(t, false))
+                .setNeutralButton("重新开始", (d, w) -> resumeTask(t, true))
+                .setNegativeButton("删除记录", (d, w) -> {
+                    com.zz.reader.pro.core.EpubTask.clear(this);
+                    announce("已删除未完成的导出记录");
+                })
+                .setCancelable(true)
+                .show();
+    }
+
+    /** restart 为真时先清掉这本书的导出缓存，等于从头再认一遍 */
+    private void resumeTask(com.zz.reader.pro.core.EpubTask.Info t, boolean restart) {
+        java.io.File pdf = new java.io.File(t.pdf);
+        if (!pdf.isFile()) {
+            com.zz.reader.pro.core.EpubTask.clear(this);
+            announce("原文件已不存在，无法继续导出");
+            return;
+        }
+        if (restart) {
+            try {
+                java.io.File cacheRoot = t.cache == null || t.cache.isEmpty()
+                        ? null : new java.io.File(t.cache);
+                if (cacheRoot != null) deleteTree(new java.io.File(cacheRoot, "epub"));
+                com.zz.reader.pro.core.EpubTask.clear(this);
+            } catch (Throwable ignore) {
+            }
+        }
+        try {
+            android.net.Uri uri = android.net.Uri.parse(t.uri);
+            java.io.File wm = t.wm == null || t.wm.isEmpty() ? null : new java.io.File(t.wm);
+            java.io.File cache = t.cache == null || t.cache.isEmpty() ? null : new java.io.File(t.cache);
+            EpubExportService.start(this, uri, pdf, t.title, wm, cache, t.fast, t.withImages);
+            announce(restart ? "已重新开始导出，进度可在通知栏查看" : "已继续导出，进度可在通知栏查看");
+        } catch (Throwable e) {
+            com.zz.reader.pro.core.EpubTask.clear(this);
+            announce("无法继续导出，请重新选择导出位置");
+        }
     }
 
     private void updateSortButton() {
@@ -480,12 +880,12 @@ public class MainActivity extends Activity {
         box.addView(rg);
 
         final EditText host = new EditText(this);
-        host.setHint("SMB：192.168.1.10/共享名　WebDAV：https://域名/目录");
+        host.setHint("SMB：填机器地址，如 192.168.1.10；WebDAV：https://域名/目录");
         host.setSingleLine(false);
         box.addView(host);
 
         final EditText user = new EditText(this);
-        user.setHint("用户名，可留空");
+        user.setHint("用户名，可不填；使用微软账户的电脑可填邮箱地址");
         user.setSingleLine(true);
         box.addView(user);
 
@@ -498,7 +898,7 @@ public class MainActivity extends Activity {
 
         TextView tip = new TextView(this);
         tip.setTextSize(13);
-        tip.setText("地址按服务器本来的样子填。SMB 填到共享名，WebDAV 填到目录，结尾的斜杠可加可不加。");
+        tip.setText("仅填机器地址时，进入后列出该机全部共享；也可填写 地址/共享名 直达。用户名与密码可留空，按匿名访问。WebDAV 需填写到目录。");
         tip.setFocusable(true);
         box.addView(tip);
 
@@ -508,7 +908,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("保存", (d, w) -> {
                     String h = host.getText().toString().trim();
                     if (h.isEmpty()) {
-                        Toast.makeText(this, "地址没填", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "地址不能为空", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     RemoteStore.Server s = new RemoteStore.Server();
@@ -518,6 +918,30 @@ public class MainActivity extends Activity {
                     s.pass = pass.getText().toString();
                     new RemoteStore(this).add(s);
                     openServer(s);
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void confirmClearOcr() {
+        final int pages = ImageStore.countOcr(this);
+        final long size = ImageStore.sizeOcr(this);
+        if (pages <= 0) {
+            new AlertDialog.Builder(this)
+                    .setTitle("清除已识别图书")
+                    .setMessage("当前没有可清除的识别结果")
+                    .setPositiveButton("关闭", null)
+                    .show();
+            return;
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("清除已识别图书")
+                .setMessage("当前有 " + pages + " 页识别结果，占用 " + CacheStore.human(size)
+                        + "。清除后这些书需重新识别；书籍、封面、阅读进度与书签不受影响。")
+                .setPositiveButton("清除", (d, w) -> {
+                    int n = ImageStore.clearOcr(this);
+                    Toast.makeText(this, "已清除 " + n + " 页识别结果，相关书籍下次打开时将重新识别",
+                            Toast.LENGTH_LONG).show();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -567,7 +991,7 @@ public class MainActivity extends Activity {
                         filterCat = cs.get(w - 1);
                         updateCategoryButton();
                         reload();
-                        Toast.makeText(this, items.isEmpty() ? "分类 " + filterCat + " 里还没有书"
+                        Toast.makeText(this, items.isEmpty() ? "分类 " + filterCat + " 内暂无书籍"
                                 : "分类 " + filterCat + "，共 " + items.size() + " 本",
                                 Toast.LENGTH_SHORT).show();
                     }
@@ -592,7 +1016,7 @@ public class MainActivity extends Activity {
                 .setPositiveButton("创建", (d, w) -> {
                     String name = et.getText().toString().trim();
                     if (name.isEmpty()) {
-                        Toast.makeText(this, "名称是空的，没建", Toast.LENGTH_SHORT).show();
+                        Toast.makeText(this, "名称为空，未创建", Toast.LENGTH_SHORT).show();
                         return;
                     }
                     cats.add(name);
@@ -601,11 +1025,11 @@ public class MainActivity extends Activity {
                         for (String uri : sel) cats.setCategory(uri, name);
                         exitMulti();
                         reload();
-                        Toast.makeText(this, "已新建分类 " + name + "，并把 " + moved + " 本移了进去",
+                        Toast.makeText(this, "已创建分类「" + name + "」，移入 " + moved + " 本",
                                 Toast.LENGTH_SHORT).show();
                         return;
                     }
-                    Toast.makeText(this, "已新建分类 " + name, Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "已创建分类「" + name, Toast.LENGTH_SHORT).show();
                     if (after != null) after.run();
                     else {
                         filterCat = name;
@@ -620,19 +1044,19 @@ public class MainActivity extends Activity {
     private void manageCategories() {
         final List<String> cs = cats.list();
         if (cs.isEmpty()) {
-            Toast.makeText(this, "还没有分类，先新建一个", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "暂无分类，请先创建", Toast.LENGTH_SHORT).show();
             askNewCategory(null);
             return;
         }
         String[] opts = new String[cs.size()];
         for (int i = 0; i < cs.size(); i++) opts[i] = cs.get(i);
         new AlertDialog.Builder(this)
-                .setTitle("管理分类，点一个可以删除")
+                .setTitle("管理分类，点选可删除")
                 .setItems(opts, (d, w) -> {
                     final String name = cs.get(w);
                     new AlertDialog.Builder(this)
                             .setTitle("删除分类 " + name)
-                            .setMessage("分类会删掉，里面的书不会被删，会回到未分类。")
+                            .setMessage("删除分类后，其中的书将回到未分类")
                             .setPositiveButton("删除", (dd, ww) -> {
                                 cats.removeCategory(name);
                                 if (filterCat.equals(name)) filterCat = "";
@@ -653,8 +1077,6 @@ public class MainActivity extends Activity {
         sel.add(uri);
         actionBar.setVisibility(View.VISIBLE);
         adapter.notifyDataSetChanged();
-        Toast.makeText(this, "已进入多选，选了 1 本。点按可以加选或取消，下边有删除和分类",
-                Toast.LENGTH_SHORT).show();
     }
 
     private void toggleSelect(String uri) {
@@ -665,7 +1087,6 @@ public class MainActivity extends Activity {
             return;
         }
         adapter.notifyDataSetChanged();
-        Toast.makeText(this, "已选 " + sel.size() + " 本", Toast.LENGTH_SHORT).show();
     }
 
     private void exitMulti() {
@@ -673,25 +1094,24 @@ public class MainActivity extends Activity {
         sel.clear();
         actionBar.setVisibility(View.GONE);
         adapter.notifyDataSetChanged();
-        Toast.makeText(this, "已退出多选", Toast.LENGTH_SHORT).show();
     }
 
     private void selectAll() {
         sel.clear();
         for (RecentStore.Item it : items) sel.add(it.uri);
         adapter.notifyDataSetChanged();
-        Toast.makeText(this, "已全选 " + sel.size() + " 本", Toast.LENGTH_SHORT).show();
+        Toast.makeText(this, "已选择 " + sel.size() + " 本", Toast.LENGTH_SHORT).show();
     }
 
     private void confirmDeleteSelected() {
         if (sel.isEmpty()) {
-            Toast.makeText(this, "还没有选中书", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "未选择书籍", Toast.LENGTH_SHORT).show();
             return;
         }
         final int n = sel.size();
         new AlertDialog.Builder(this)
                 .setTitle("删除选中的 " + n + " 本")
-                .setMessage("只是从书架移除记录，手机里的书文件不会被删。")
+                .setMessage("仅移除记录，不删除原文件")
                 .setPositiveButton("删除", (d, w) -> {
                     for (String uri : sel) {
                         store.remove(uri);
@@ -699,7 +1119,7 @@ public class MainActivity extends Activity {
                     }
                     exitMulti();
                     reload();
-                    Toast.makeText(this, "已从书架移除 " + n + " 本", Toast.LENGTH_SHORT).show();
+                    Toast.makeText(this, "已从书库移除 " + n + " 本", Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -713,7 +1133,7 @@ public class MainActivity extends Activity {
         opts[cs.size()] = "新建分类…";
         opts[cs.size() + 1] = "移到未分类";
         new AlertDialog.Builder(this)
-                .setTitle("把《" + it.title + "》移到")
+                .setTitle("将《" + it.title + "》移到")
                 .setItems(opts, (d, w) -> {
                     if (w == opts.length - 2) {
                         askNewCategory(null);
@@ -735,7 +1155,7 @@ public class MainActivity extends Activity {
 
     private void pickMoveTarget() {
         if (sel.isEmpty()) {
-            Toast.makeText(this, "还没有选中书", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "未选择书籍", Toast.LENGTH_SHORT).show();
             return;
         }
         final List<String> cs = cats.list();

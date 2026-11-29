@@ -52,16 +52,26 @@ public class Chapter {
                 continue;
             }
             // 一行本身就特别长（没有换行的排版），按句号再切
-            while (line.length() > 120) {
-                int cut = Math.max(line.lastIndexOf('。', 120), line.lastIndexOf('，', 120));
-                if (cut < 40) cut = 120;
+            while (line.length() > 240) {
+                int cut = line.lastIndexOf('。', 240);
+                if (cut < 40) cut = line.lastIndexOf('，', 240);
+                if (cut < 40) cut = 240;
                 flush(cur);
+                lines = 0;
                 items.add(Item.text(line.substring(0, cut + 1).trim()));
                 line = line.substring(cut + 1).trim();
             }
             if (line.isEmpty()) continue;
-            boolean full = cur.length() + line.length() > 120 || lines >= 3;
-            if (full) {
+            // 标题、小标题这类短行自己占一块，别和下一段话黏在一起
+            if (cur.length() > 0 && line.length() <= 14 && !hasPunct(line)) {
+                flush(cur);
+                lines = 0;
+            }
+            // 断行要落在句子上：以前是攒满 3 行或 120 字就断，一句话正好跨过这个边界时，
+            // 前后两半各成一块、各念一遍，中间就空出一拍，听着断断续续。
+            boolean soft = (cur.length() + line.length() > 120 || lines >= 3);
+            boolean hard = (cur.length() + line.length() > 240 || lines >= 6);
+            if (soft && (hard || cur.length() == 0 || endsSentence(line))) {
                 flush(cur);
                 lines = 0;
             }
@@ -70,6 +80,22 @@ public class Chapter {
             lines++;
         }
         flush(cur);
+    }
+
+    /** 这一行里有没有逗号类标点，判断是不是"半句话" */
+    private static boolean hasPunct(String line) {
+        for (int i = 0; i < line.length(); i++) {
+            char c = line.charAt(i);
+            if ("。，、；：！？…．,;:!?".indexOf(c) >= 0) return true;
+        }
+        return false;
+    }
+
+    /** 这一行是不是说到句号了（句号、叹号、问号、分号、省略号、右引号收尾都算） */
+    private static boolean endsSentence(String line) {
+        if (line == null || line.isEmpty()) return false;
+        char c = line.charAt(line.length() - 1);
+        return "。！？；…．!?」』”\"）)】》".indexOf(c) >= 0;
     }
 
     private static int countLines(StringBuilder sb) {

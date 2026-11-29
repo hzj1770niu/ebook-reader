@@ -13,8 +13,16 @@
         </intent>
     </queries>
 
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application
         android:allowBackup="true"
+        android:largeHeap="true"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher"
         android:label="@string/app_name"
@@ -22,10 +30,34 @@
         android:usesCleartextTraffic="true"
         android:theme="@style/AppTheme">
 
+        <service
+            android:name=".OcrService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
+        <service
+            android:name=".SpeakService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="android.intent.action.MEDIA_BUTTON" />
+            </intent-filter>
+        </service>
+
         <activity
             android:name=".RemoteBrowseActivity"
             android:exported="false"
             android:label="网络书库" />
+
+        <activity
+            android:name=".HtmlOrigActivity"
+            android:exported="false"
+            android:label="原版式" />
+
+        <activity
+            android:name=".PdfViewActivity"
+            android:exported="false"
+            android:label="原版式" />
 
         <activity
             android:name=".MainActivity"
@@ -140,5 +172,10 @@
             android:authorities="com.zz.reader.pro.update"
             android:exported="false"
             android:grantUriPermissions="true" />
+        <service
+            android:name=".EpubExportService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+
     </application>
 </manifest>

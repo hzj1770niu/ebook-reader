@@ -25,6 +25,11 @@ public class Book {
     private List<Block> blocks;
 
     /** PDF 用的缓存目录：识别结果按页存这里，插图索引也存这里，下次打开直接读，不用重跑 */
+    /** 原版式用的解包目录（EPUB/Kindle 把原始网页和图片解到这里，按它本来的 CSS 排版） */
+    public String origDir;
+    /** 原版式的页顺序：每项 {解包后的相对路径, 标题} */
+    public final List<String[]> origPages = new ArrayList<>();
+
     public java.io.File ocrDir;
     public java.io.File mediaDir;
 

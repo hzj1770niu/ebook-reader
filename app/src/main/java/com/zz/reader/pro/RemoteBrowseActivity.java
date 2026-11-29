@@ -104,7 +104,7 @@ public class RemoteBrowseActivity extends Activity {
 
     private void load(final String url) {
         if (busy) {
-            Toast.makeText(this, "还在读上一层，等一下", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "上一层目录读取中", Toast.LENGTH_SHORT).show();
             return;
         }
         busy = true;
@@ -150,7 +150,7 @@ public class RemoteBrowseActivity extends Activity {
                 adapter.notifyDataSetChanged();
                 if (fErr != null) {
                     new AlertDialog.Builder(RemoteBrowseActivity.this)
-                            .setTitle("连不上")
+                            .setTitle("无法连接")
                             .setMessage(fErr)
                             .setPositiveButton("关闭", null)
                             .show();
@@ -161,7 +161,7 @@ public class RemoteBrowseActivity extends Activity {
 
     private void fetch(final Row r) {
         if (busy) {
-            Toast.makeText(this, "还在忙，等一下", Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "正在处理中", Toast.LENGTH_SHORT).show();
             return;
         }
         busy = true;

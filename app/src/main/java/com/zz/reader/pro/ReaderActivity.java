@@ -58,6 +58,7 @@ public class ReaderActivity extends Activity {
     private TextView tvBookInfo;
     private SeekBar seekProgress;
     private Button btnSpeak;
+
     private LinearLayout splash;
     private ImageView ivSplashCover;
     private TextView tvSplashTitle;
@@ -67,7 +68,14 @@ public class ReaderActivity extends Activity {
     private Prefs prefs;
     private PageStyle style;
     private RecentStore recent;
+    private NotesStore notesStore;
     private TtsPlayer tts;
+
+    // 待定的选区起点：段号、段内起始字符；-1 表示没有起点
+    private int selStartPara = -1;
+    private int selStartChar = 0;
+    private int selStartPage = 0;
+    private boolean selAnnounced = false;
 
     private Book book;
     private LayoutEngine engine;
@@ -108,6 +116,12 @@ public class ReaderActivity extends Activity {
     private final List<Integer> flowPageSentenceStart = new ArrayList<>();
     private boolean flowAppending = false;
     private boolean speaking = false;
+    private Button btnSpeakPrev, btnSpeakNext, btnGran, btnCloseSpeak;
+    /** 朗读时的导航粒度：true 按段，false 按句 */
+    private boolean speakParaMode = false;
+    /** 朗读栏是否显示：开始朗读后为真，点“关闭朗读栏”后为假 */
+    private boolean speakSession = false;
+    private int lastSpokenIdx = -1;
     private boolean ocrDirty = false;
     private boolean continuous = false;
     private int pendingSpeak = -1;
@@ -115,6 +129,17 @@ public class ReaderActivity extends Activity {
 
     private final Handler ui = new Handler(Looper.getMainLooper());
     private boolean ocrStarted = false;
+    /** 整本重识别时强制走本地，忽略“整本都走在线”的设置 */
+    private boolean forceLocalWhole = false;
+    private volatile boolean ocrCancel = false;
+    /** 同一本 PDF 在另一处已被接管或已停止时，这里的旧任务要退出 */
+    private static volatile Thread OCR_THREAD = null;
+    private static final java.util.Set<String> OCR_CANCEL = java.util.Collections.synchronizedSet(new java.util.HashSet<>());
+    private static final java.util.Set<String> OCR_RUNNING = new java.util.HashSet<>();
+    private static volatile boolean OCR_ACTIVE = false;
+    private static volatile int OCR_TOTAL = 0;
+    private static volatile int OCR_DONE = 0;
+    private static volatile boolean OCR_QUOTA_OUT = false;
     private long lastTouchSave = 0;
     private long lastSeek = 0;
     private int layoutRetry = 0;
@@ -127,6 +152,7 @@ public class ReaderActivity extends Activity {
         prefs = new Prefs(this);
         style = prefs.style();
         recent = new RecentStore(this);
+        notesStore = new NotesStore(this);
         tts = new TtsPlayer(this);
 
         readerRoot = findViewById(R.id.readerRoot);
@@ -167,6 +193,28 @@ public class ReaderActivity extends Activity {
         tvBookInfo = findViewById(R.id.tvBookInfo);
         seekProgress = findViewById(R.id.seekProgress);
         btnSpeak = findViewById(R.id.btnSpeak);
+        btnSpeakPrev = findViewById(R.id.btnSpeakPrev);
+        btnSpeakNext = findViewById(R.id.btnSpeakNext);
+        btnGran = findViewById(R.id.btnGran);
+        btnSpeakPrev.setOnClickListener(v -> speakNav(-1));
+        btnSpeakNext.setOnClickListener(v -> speakNav(1));
+        btnGran.setOnClickListener(v -> {
+            boolean wasContinuous = continuous && speaking;
+            speakParaMode = !speakParaMode;
+            paraChain = false;
+            if (wasContinuous) {
+                tts.stop();
+                if (speakParaMode) {
+                    int from = navPara >= 0 ? navPara : currentPara();
+                    speakParagraphAt(from, 1, true);
+                } else {
+                    startSpeak(Math.max(0, lastSpokenIdx), true);
+                }
+            }
+            updateSpeakButton();
+            announce(speakParaMode ? "已切换为按段朗读" : "已切换为按句朗读");
+        });
+
         splash = findViewById(R.id.splash);
         ivSplashCover = findViewById(R.id.ivSplashCover);
         tvSplashTitle = findViewById(R.id.tvSplashTitle);
@@ -186,6 +234,28 @@ public class ReaderActivity extends Activity {
         scroll.setAccessibilityDelegate(pagingDelegate());
         scroll.getViewTreeObserver().addOnScrollChangedListener(() -> ui.post(this::onFlowScrolled));
         scroll.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+
+        SpeakService.setListener(new SpeakService.Listener() {
+            @Override
+            public void onPrev() {
+                speakNav(-1);
+            }
+
+            @Override
+            public void onNext() {
+                speakNav(1);
+            }
+
+            @Override
+            public void onPlay() {
+                if (!speaking) toggleSpeak();
+            }
+
+            @Override
+            public void onPause() {
+                if (speaking) toggleSpeak();
+            }
+        });
 
         tts.setListener(new TtsPlayer.Listener() {
             @Override
@@ -208,6 +278,19 @@ public class ReaderActivity extends Activity {
 
             @Override
             public void onSpeakingSentence(int index) {
+                lastSpokenIdx = index;
+                // 连续滚动时正文里可能夹着未识别页的排队提示，念到这里就停，不继续往下滚
+                if (sentences != null && index >= 0 && index < sentences.size()) {
+                    String s = sentences.get(index);
+                    if (s != null && s.contains("（该页正在排队识别")) {
+                        continuous = false;
+                        paraChain = false;
+                        speaking = false;
+                        tts.stop();
+                        updateSpeakButton();
+                        announce("已到尚未识别的页面，朗读已暂停");
+                    }
+                }
             }
 
             @Override
@@ -229,7 +312,8 @@ public class ReaderActivity extends Activity {
         findViewById(R.id.btnToc).setOnClickListener(v -> showToc());
         findViewById(R.id.btnBookmark).setOnClickListener(v -> showBookmarks());
         findViewById(R.id.btnSearch).setOnClickListener(v -> showSearch());
-        findViewById(R.id.btnReOcr).setOnClickListener(v -> reOcrBook());
+        findViewById(R.id.btnOriginal).setOnClickListener(v -> openOriginal());
+        findViewById(R.id.btnExportText).setOnClickListener(v -> askExportAs());
         findViewById(R.id.btnAa).setOnClickListener(v -> SettingsPanel.show(this, style, prefs,
                 new SettingsPanel.Callback() {
                     @Override
@@ -253,11 +337,23 @@ public class ReaderActivity extends Activity {
                         pendingPara = currentPara();
                         loadBook();
                     }
+
+                    @Override
+                    public void onCloudDoc() {
+                        confirmCloudDoc();
+                    }
                 }));
+        findViewById(R.id.btnOcrStatus).setOnClickListener(v -> showOcrStatus());
+        btnCloseSpeak = findViewById(R.id.btnCloseSpeak);
+        btnCloseSpeak.setOnClickListener(v -> closeSpeakBar());
         findViewById(R.id.btnPrevPage).setOnClickListener(v -> goPage(pageIndex - 1));
         findViewById(R.id.btnNextPage).setOnClickListener(v -> goPage(pageIndex + 1));
         btnSpeak.setOnClickListener(v -> toggleSpeak());
+
+        Button btnNotes = findViewById(R.id.btnNotes);
+        btnNotes.setOnClickListener(v -> showNotes());
         findViewById(R.id.btnHideBar).setOnClickListener(v -> setBarVisible(false));
+        findViewById(R.id.btnReOcr).setOnClickListener(v -> askReOcr());
 
         seekProgress.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
@@ -312,7 +408,7 @@ public class ReaderActivity extends Activity {
     private void loadBook() {
         if (loading) return;
         loading = true;
-        announce("正在读取");
+        announce("正在读取文件");
         new Thread(() -> {
             Book result = null;
             String error = null;
@@ -328,6 +424,8 @@ public class ReaderActivity extends Activity {
                 store = new ImageStore(getApplicationContext());
                 dir = store.dirFor(f.getName() + "_" + f.length());
                 result = ParserFactory.parse(f, prefs.encodingFor(sourceUri.toString()), store, dir);
+                // 记下解包目录，以后要补原版式、补识别都靠它
+                result.mediaDir = dir;
                 result.sourcePath = f.getAbsolutePath();
                 result.sourceUri = sourceUri.toString();
                 result.sourceSize = f.length();
@@ -355,6 +453,10 @@ public class ReaderActivity extends Activity {
     private void afterBookLoaded() {
         findViewById(R.id.btnReOcr).setVisibility(
                 book.pdfPath == null ? View.GONE : View.VISIBLE);
+        findViewById(R.id.btnExportText).setVisibility(
+                alreadyPlainText() ? View.GONE : View.VISIBLE);
+        findViewById(R.id.btnOriginal).setVisibility(
+                originalAvailable() || origSourceAvailable() ? View.VISIBLE : View.GONE);
         tvBookInfo.setText(bookInfoText());
         readerRoot.post(() -> {
             if (readerRoot.getHeight() <= 0) {
@@ -364,7 +466,23 @@ public class ReaderActivity extends Activity {
             layoutRetry = 0;
             showSplash();
             buildLayout(true);
+            hintCloudResume();
         });
+    }
+
+    /** 上次整本云端解析没跑完，进书时报一声，点「重认」里的整本那一项就能接着查 */
+    private void hintCloudResume() {
+        try {
+            Book bk = book;
+            if (bk == null || bk.ocrDir == null || bk.pdfPath == null) return;
+            java.io.File f = new java.io.File(bk.ocrDir, "cloud_task.json");
+            if (!f.isFile()) return;
+            String s = com.zz.reader.pro.core.CacheIO.read(f);
+            if (s.contains("\"state\":\"done\"") && !s.contains("\"state\":\"running\"")
+                    && !s.contains("\"state\":\"failed\"") && !s.contains("\"state\":\"new\"")) return;
+            ui.postDelayed(() -> announce("上次云端解析未完成，可在「重新识别」中选择「整本云端精解析」继续"), 2500);
+        } catch (Throwable ignore) {
+        }
     }
 
 
@@ -372,10 +490,70 @@ public class ReaderActivity extends Activity {
      * 扫描版 PDF、以及开了文字层校对的页，识别一律在书打开之后一页一页做，
      * 每做完一页就替换正文并重排，随时能看到进度，不会把打开卡住。
      */
+    /** 去掉空白和标点以后还剩几个字，用来判断"这页到底是正文还是图片" */
+    private static int compactLen(String s) {
+        if (s == null) return 0;
+        int n = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char ch = s.charAt(i);
+            if (Character.isLetterOrDigit(ch)) n++;
+        }
+        return n;
+    }
+
+    private int chapterIndexOfCurrentPage() {
+        try {
+            LayoutEngine.Page pg = engine.pages().get(pageIndex);
+            Book.Block b = engine.para(pg.startPara);
+            return b == null ? -1 : b.chapterIndex;
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    private boolean ocrRefreshPending = false;
+
+    /** 当前页刚被识别完：重排一次并保持阅读位置，不影响翻页与朗读外的操作 */
+    private void refreshAfterOcrIfCurrent() {
+        if (ocrRefreshPending || speaking || isFinishing()) return;
+        int ci = chapterIndexOfCurrentPage();
+        if (ci < 0) return;
+        Chapter ch = book.pdfPages.get(ci + 1);
+        if (ch == null || ch.pendingOcr) return;
+        ocrRefreshPending = true;
+        buildLayout(true);
+        ocrRefreshPending = false;
+    }
+
     private void startOcrWorker() {
-        if (ocrStarted || book == null || !book.needsOcr || book.pdfPath == null) return;
+        if (book == null || !book.needsOcr || book.pdfPath == null) return;
+        if (ocrStarted) return;
+        final String ocrKey = book.pdfPath;
+        boolean bg = prefs.style().bgOcr;
+        synchronized (OCR_RUNNING) {
+            // 同一本书已经有一轮识别在跑，换到别处再打开也不重复启动
+            if (OCR_RUNNING.contains(ocrKey)) {
+                // 上一次打开这本书留下的识别线程可能仍在跑，先把旧任务叫停，避免两处同时改同一份页数据
+                OCR_CANCEL.add(ocrKey);
+                OCR_RUNNING.remove(ocrKey);
+                // 不在主线程等待，旧任务由取消标记自行退出
+            }
+            OCR_RUNNING.add(ocrKey);
+        }
         ocrStarted = true;
+        ocrCancel = false;
+        OCR_CANCEL.remove(ocrKey);
+        if (bg) OcrService.start(this, (book.title.isEmpty() ? "PDF" : book.title) + " · 文字识别中");
+        OCR_ACTIVE = true;
+        OCR_TOTAL = book.pdfPageCount;
+        // 进度要按“全书还剩多少待识别”来算：已经做过并落盘的页算已完成，
+        // 否则每次打开都从 0 页起报，看上去像之前识别的结果都丢了。
+        final int alreadyDone = Math.max(0, OCR_TOTAL - pendingPageCount());
+        OCR_DONE = alreadyDone;
+        updateOcrStatusButton();
         final Book b = book;
+        final boolean forceLocal = forceLocalWhole;
+        forceLocalWhole = false;
         final java.io.File pdf = new java.io.File(b.pdfPath);
         Thread t = new Thread(() -> {
             com.zz.reader.pro.core.OcrEngine o = null;
@@ -387,47 +565,144 @@ public class ReaderActivity extends Activity {
             }
             if (o == null) {
                 final String f = fail;
-                ui.post(() -> announce("本地识别没能启动：" + f));
+                synchronized (OCR_RUNNING) { OCR_RUNNING.remove(ocrKey); }
+                OcrService.stop(ReaderActivity.this);
+                OCR_ACTIVE = false;
+                ui.post(() -> announce("本地识别启动失败：" + f));
                 return;
             }
             final int total = b.pdfPageCount;
-            ui.post(() -> announce("正在后台识别这本书，识别好了会告诉你"));
-            int done = 0;
-            for (int p = 1; p <= total; p++) {
+            com.zz.reader.pro.Prefs op = new com.zz.reader.pro.Prefs(ReaderActivity.this);
+            if (op.onlineAk().isEmpty() && com.zz.reader.pro.OnlineConfig.AK != null
+                    && !com.zz.reader.pro.OnlineConfig.AK.isEmpty()) {
+                op.setOnlineAk(com.zz.reader.pro.OnlineConfig.AK);
+                op.setOnlineSk(com.zz.reader.pro.OnlineConfig.SK);
+                op.setOnlineEnabled(true);
+            }
+            final boolean onlineOn = op.onlineEnabled()
+                    && com.zz.reader.pro.core.OnlineOcr.looksConfigured(op.onlineAk(), op.onlineSk());
+            final String onlineAk = op.onlineAk();
+            final String onlineSk = op.onlineSk();
+            final boolean onlineAll = onlineOn && op.onlineAll() && !op.onlineQuotaOut()
+                    && !forceLocal;
+            final boolean onlinePrecise = op.onlinePrecise();
+            final boolean onlineLoc = op.onlineWithLoc() || !onlinePrecise;
+            // 水印账本按书存在识别缓存目录里；关掉开关就不传目录，等于不滤
+            final java.io.File wmDir = op.watermarkFilter() ? b.ocrDir : null;
+            ui.post(() -> announce(alreadyDone > 0
+                    ? "识别继续，已完成 " + alreadyDone + " 页，共 " + total + " 页。"
+                    : "开始识别，共 " + total + " 页。"));
+            int done = alreadyDone;
+            // 整本识别按页序从第一页开始推进，读到哪页等哪页，避免后文先认、前文长期排队
+            int cursor = 1;
+            boolean stopOnline = false;
+            while (true) {
+                // 用户在识别设置里关掉后台继续后，离开本书即停止识别，未完成页保持待识别
+                if (ocrCancel || OCR_CANCEL.contains(ocrKey)) break;
+                int p = -1;
+                for (int i = cursor; i <= total; i++) {
+                    Chapter c = b.pdfPages.get(i);
+                    if (c != null && c.pendingOcr) {
+                        p = i;
+                        break;
+                    }
+                }
+                if (p < 0) {
+                    for (int i = 1; i < cursor && i <= total; i++) {
+                        Chapter c = b.pdfPages.get(i);
+                        if (c != null && c.pendingOcr) {
+                            p = i;
+                            break;
+                        }
+                    }
+                }
+                if (p < 0) break;
+                cursor = p + 1;
                 final Chapter ch = b.pdfPages.get(p);
-                if (ch == null || !ch.pendingOcr) continue;
                 String text = "";
-                try {
-                    text = o.recognizePage(pdf, p - 1);
-                } catch (Throwable e) {
-                    com.zz.reader.pro.core.OcrEngine.lastError =
-                            e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                if (onlineAll && !stopOnline) {
+                    // 只有自己在设置里打开"整本都走在线"才会进这里，一页消耗一次
+                    try {
+                        android.graphics.Bitmap pg0 = o.renderPage(pdf, p - 1, 1600);
+                        if (pg0 != null) {
+                            if (op.onlineLocalLayout()) {
+                                java.util.List<com.zz.reader.pro.core.OnlineOcr.Line> ls =
+                                        com.zz.reader.pro.core.OnlineOcr.lines(pg0, onlineAk, onlineSk,
+                                                onlinePrecise, true, wmDir, p);
+                                text = o.assembleOnline(pg0, ls, wmDir, p);
+                            } else {
+                                text = com.zz.reader.pro.core.OnlineOcr.recognize(pg0, onlineAk, onlineSk, onlinePrecise, onlineLoc, wmDir, p);
+                            }
+                            pg0.recycle();
+                            if (text != null && !text.trim().isEmpty()) op.bumpOnlineUsed();
+                        }
+                    } catch (Throwable e) {
+                        text = "";
+                        // 百度说本月次数用完，就锁到月底，这一页和后面全回落本地
+                        if (com.zz.reader.pro.core.OnlineOcr.quotaOut) {
+                            stopOnline = true;
+                            op.setOnlineQuotaOut(true);
+                            ui.post(() -> announce("本月在线识别次数已用完，本次改用本地识别"));
+                        }
+                    }
+                }
+                if (text == null || text.trim().isEmpty()) {
+                    try {
+                        text = o.recognizePage(pdf, p - 1, wmDir, p);
+                    } catch (Throwable e) {
+                        com.zz.reader.pro.core.OcrEngine.lastError =
+                                e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                    }
                 }
                 if (text == null) text = "";
                 done++;
+                OCR_DONE = done;
+                ui.post(this::updateOcrStatusButton);
                 final int p0 = p;
-                if (text.trim().isEmpty()) {
+                if (text.trim().isEmpty() || compactLen(text) < 12) {
+                    // 整页图片页（海报、游戏截图、广告）：重排版里不能留一块空白，
+                    // 把整页画出来当插图挂上，读到的是一张"第 N 页整页图片"
+                    String imgPath = null;
+                    try {
+                        Bitmap page = o.renderPage(pdf, p0 - 1, 1400);
+                        if (page != null) {
+                            java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+                            page.compress(Bitmap.CompressFormat.JPEG, 85, bos);
+                            page.recycle();
+                            if (imageStore != null) {
+                                imgPath = imageStore.save(bos.toByteArray(), b.mediaDir,
+                                        "pdfpage:p" + p0);
+                            }
+                        }
+                    } catch (Throwable ignore) {
+                    }
+                    final String ip = imgPath;
                     ch.pendingOcr = false;
+                    if (b.ocrDir != null) {
+                        // 认完就落盘标记：整页图片的记挂图，确实没字的记空页。
+                        // 不落的后果是这些页每次打开都被当成"待认"，白跑一遍识别。
+                        com.zz.reader.pro.core.CacheIO.write(
+                                new java.io.File(b.ocrDir, "p" + p0 + ".txt"),
+                                ip != null ? "[[PAGE_IMAGE]]"
+                                        : com.zz.reader.pro.core.PdfBookParser.EMPTY_PAGE_MARK);
+                    }
                     ui.post(() -> {
                         ch.items.clear();
-                        ch.addText("（第 " + p0 + " 页没有认出文字，可以换个字号或开文字层校对再试）");
+                        if (ip != null) {
+                            ch.addImage(ip, "第 " + p0 + " 页整页图片");
+                        } else {
+                            ch.addText("（第 " + p0 + " 页是整页图片，没能画出来）");
+                        }
                         b.invalidateBlocks();
-                        if (!speaking) buildLayout(true);
-                        else ocrDirty = true;
+                        ocrDirty = true;
                     });
                     continue;
                 }
                 final String tx = text;
                 final int dn = done;
-                try {
-                    if (b.ocrDir != null) {
-                        b.ocrDir.mkdirs();
-                        java.io.FileOutputStream fos = new java.io.FileOutputStream(
-                                new java.io.File(b.ocrDir, "p" + p0 + ".txt"), false);
-                        fos.write(tx.getBytes("UTF-8"));
-                        fos.close();
-                    }
-                } catch (Throwable ignore) {
+                if (b.ocrDir != null) {
+                    com.zz.reader.pro.core.CacheIO.write(
+                            new java.io.File(b.ocrDir, "p" + p0 + ".txt"), tx);
                 }
                 ui.post(() -> {
                     if (p0 == 1 && weakTitle(b.title)) {
@@ -445,9 +720,9 @@ public class ReaderActivity extends Activity {
                     ch.addText(tx);
                     ch.pendingOcr = false;
                     b.invalidateBlocks();
-                    // 中途不念进度、不在朗读时重排，免得打断正在读的内容
-                    if (!speaking) {
-                        if (dn <= 2) buildLayout(true);
+                    // 认完的正好是当前正在看的这一章，稍后刷新一次；其余页只标记，翻到时再重排
+                    if (chapterIndexOfCurrentPage() == p0 - 1) {
+                        if (!speaking) ui.postDelayed(this::refreshAfterOcrIfCurrent, 400);
                         else ocrDirty = true;
                     } else {
                         ocrDirty = true;
@@ -455,27 +730,48 @@ public class ReaderActivity extends Activity {
                 });
             }
             final int finalDone = done;
+            OCR_ACTIVE = false;
+            OCR_DONE = OCR_TOTAL;
+            ui.post(this::updateOcrStatusButton);
+            synchronized (OCR_RUNNING) { OCR_RUNNING.remove(ocrKey); }
+            OCR_CANCEL.remove(ocrKey);
+            OcrService.stop(ReaderActivity.this);
             ui.post(() -> {
                 if (!speaking) {
                     buildLayout(true);
                     ocrDirty = false;
                 }
                 findViewById(R.id.btnReOcr).setEnabled(true);
-                announce("这本书后台识别完了，共 " + finalDone + " 页");
+                announce("识别完成，共 " + finalDone + " 页");
+                if (pendingTextExport) {
+                    pendingTextExport = false;
+                    ui.postDelayed(this::doExportWholeText, 800);
+                }
             });
         }, "reader-ocr");
         t.setPriority(Thread.MIN_PRIORITY);
+        OCR_THREAD = t;
         t.start();
+    }
+
+    /** 连目录一起删：识别缓存里的 epub 子目录存的是导出结果，重认时必须一并作废 */
+    private static void deleteTree(java.io.File f) {
+        if (f == null) return;
+        if (f.isDirectory()) {
+            java.io.File[] ls = f.listFiles();
+            if (ls != null) for (java.io.File c : ls) deleteTree(c);
+        }
+        f.delete();
     }
 
     /** 工具栏那个“重认”：把整本 PDF 从头再识别一遍，重排一次，修掉上一次排版留下的截断 */
     private void reOcrBook() {
         if (book == null || book.pdfPath == null) {
-            announce("这本书不是 PDF，没有可重新识别的内容");
+            announce("仅 PDF 支持重新识别");
             return;
         }
         if (ocrStarted) {
-            announce("正在识别中，等这一遍跑完再重认");
+            announce("识别进行中，请等待本次完成");
             return;
         }
         View b = findViewById(R.id.btnReOcr);
@@ -485,13 +781,13 @@ public class ReaderActivity extends Activity {
             if (ch == null) continue;
             ch.items.clear();
             ch.pendingOcr = true;
-            ch.addText("（第 " + p + " 页正在本地识别，识别好了会自动出现在这里）");
+            ch.addText("（该页正在排队识别，完成后自动显示）");
         }
         // 重认是"重新来一遍"，旧结果先清掉，免得某页没认出来还被旧文本顶着
         try {
             if (book.ocrDir != null && book.ocrDir.isDirectory()) {
                 java.io.File[] olds = book.ocrDir.listFiles();
-                if (olds != null) for (java.io.File f : olds) f.delete();
+                if (olds != null) for (java.io.File f : olds) deleteTree(f);
             }
         } catch (Throwable ignore) {
         }
@@ -499,8 +795,28 @@ public class ReaderActivity extends Activity {
         book.needsOcr = true;
         ocrStarted = false;
         buildLayout(false);
-        announce("重新识别这本书，从第一页开始");
+        announce("将重新识别整本书，从第一页开始按顺序推进");
         startOcrWorker();
+    }
+
+    /** 整本本地重新识别前的确认：会清掉已有结果，明显慢于按页重识别 */
+    private void confirmLocalWholeBook() {
+        if (book == null || book.pdfPath == null) {
+            announce("仅 PDF 支持重新识别");
+            return;
+        }
+        int pages = book.pdfPageCount;
+        new AlertDialog.Builder(this)
+                .setTitle("整本本地重新识别")
+                .setMessage("将逐页重新用本地识别处理全书共 " + pages
+                        + " 页，从第一页开始按顺序识别，先前已识别结果会被清除。"
+                        + "耗时较长，期间可继续阅读与操作。是否继续？")
+                .setPositiveButton("开始识别", (d, w) -> {
+                    forceLocalWhole = true;
+                    reOcrBook();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     /** 书名只有一个数字串、或干脆空着，就用第一页认出来的第一行顶上 */
@@ -566,7 +882,8 @@ public class ReaderActivity extends Activity {
         final int h = contentH;
         final int size = textPx;
 
-        if (barVisible && new Prefs(this).layoutHint()) announce("正在排版");
+        if (barVisible && new Prefs(this).layoutHint()) announce("正在排版文字");
+        final long buildStartAt = System.currentTimeMillis();
         new Thread(() -> {
             LayoutEngine e = new LayoutEngine(book, style, w, h, size, density, tf);
             e.compute();
@@ -577,11 +894,37 @@ public class ReaderActivity extends Activity {
                     finish();
                     return;
                 }
-                pageIndex = keepPara <= 0 ? 0 : e.pageOfPara(keepPara);
+                boolean navDuringBuild = userNavAt > buildStartAt;
+                int targetPara = keepPara;
+                if (navAnchorChapter >= 0 && (navDuringBuild || OCR_ACTIVE)) {
+                    // 识别期或重建期间用户翻过页：按“章”回位（PDF 章号等于页号，不随识别变化），
+                    // 不能拿段落号回位——未识别页只有一行占位，段落号含义完全变了，会把位置拽走。
+                    int fp = firstParaOfChapter(navAnchorChapter);
+                    if (fp >= 0) targetPara = fp;
+                } else if (OCR_ACTIVE && keepPara > 0 && OCR_DONE > 0
+                        && book.chapterOfBlock(Math.min(keepPara, book.blocks().size() - 1)) > OCR_DONE - 1) {
+                    // 首次打开时目标页还没认到：停在已识别的最后一页，避免一打开就卡在“正在识别”
+                    int fp = firstParaOfChapter(OCR_DONE - 1);
+                    if (fp >= 0) targetPara = fp;
+                }
+                pageIndex = targetPara <= 0 ? 0 : e.pageOfPara(targetPara);
                 clamp();
+                navAnchorChapter = chapterIndexOfPage(pageIndex);
                 renderPage(true);
+                if (book != null && book.pdfPath != null && !countsAnnounced) {
+                    countsAnnounced = true;
+                    int totalPages = book.pdfPageCount;
+                    int donePages = Math.max(0, totalPages - pendingPageCount());
+                    announce("共 " + totalPages + " 页，已识别 " + donePages + " 页");
+                }
                 hideSplash();
                 startOcrWorker();
+                loadSelection();
+                if (selStartPara >= 0 && !selAnnounced) {
+                    selAnnounced = true;
+                    announce("存在未完成的选区起点，第 " + (selStartPage + 1)
+                            + " 页，可到目标段落选择终点");
+                }
                 if (style.autoSpeak) hideBarQuietly();
                 if (style.autoSpeak && tts.isReady() && !speaking) startSpeak(0, true);
             });
@@ -618,8 +961,8 @@ public class ReaderActivity extends Activity {
         new AlertDialog.Builder(this)
                 .setTitle("这本书读不出来")
                 .setMessage((message == null ? "未知原因" : message)
-                        + "\n\n如果是 TXT 出现乱码，可以换一种文字编码重新读。"
-                        + "\n如果是提示没有权限，说明这个文件的访问许可已经过期，回书库重新选一次这个文件就能恢复。")
+                        + "\n\n如 TXT 出现乱码，可更换文字编码后重新打开。"
+                        + "\n若提示没有权限，说明该文件的访问许可已过期，回书库重新选择该文件即可恢复。")
                 .setPositiveButton("换编码重试", (d, w) -> {
                     String[] choices = Prefs.ENCODINGS;
                     new AlertDialog.Builder(this)
@@ -640,9 +983,30 @@ public class ReaderActivity extends Activity {
     /** 按段落范围把正文加进 contentArea，供分页渲染和连续流渲染共用 */
     private void renderRange(int fromPara, int toPara, int textPxExact, Typeface tf,
                              StringBuilder outText) {
+        renderRange(fromPara, toPara, textPxExact, tf, outText, false);
+    }
+
+    private void renderRange(int fromPara, int toPara, int textPxExact, Typeface tf,
+                             StringBuilder outText, boolean lastPage) {
         if (engine == null) return;
         if (fromPara < 0) fromPara = 0;
         if (toPara > engine.paraCount() - 1) toPara = engine.paraCount() - 1;
+        final java.util.Map<Integer, NotesStore.Item> noteMap = new java.util.HashMap<>();
+        final java.util.List<NotesStore.Item> rangeList = new java.util.ArrayList<>();
+        if (notesStore != null && book != null && sourceUri != null) {
+            for (NotesStore.Item it : notesStore.list(sourceUri.toString())) {
+                if (it.isRange()) rangeList.add(it);
+                else noteMap.put(it.para, it);
+            }
+        }
+        int lastTextIdx = -1;
+        for (int i = toPara; i >= fromPara; i--) {
+            Book.Block bb = engine.para(i);
+            if (bb != null && !bb.isImage() && bb.text != null && !bb.text.trim().isEmpty()) {
+                lastTextIdx = i;
+                break;
+            }
+        }
         for (int i = fromPara; i <= toPara; i++) {
             Book.Block b = engine.para(i);
             if (b == null) continue;
@@ -676,82 +1040,207 @@ public class ReaderActivity extends Activity {
             tv.setFocusableInTouchMode(true);
             tv.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
             tv.setAccessibilityDelegate(scrollOnlyDelegate());
-            A11y.attach(tv, scrollOnlyDelegate(),
-                    A11y.act(A11y.SPEAK, speaking ? "暂停朗读" : "朗读", this::toggleSpeak),
-                    A11y.act(A11y.ADD_BOOKMARK, "加书签", this::addBookmarkAtCurrent),
-                    A11y.act(A11y.PREV_PAGE, "上一页", this::prevPage),
-                    A11y.act(A11y.NEXT_PAGE, "下一页", this::nextPage));
+            final int para = i;
+            NotesStore.Item nt = noteMap.get(i);
+            boolean marked = nt != null && nt.mark;
+            boolean inRange = false;
+            for (NotesStore.Item rg : rangeList) {
+                if (i >= rg.para && i <= rg.endPara) {
+                    inRange = true;
+                    break;
+                }
+            }
+            if (marked) {
+                // 标记过的段落给一层淡底，颜色取半透明，浅色与深色主题下都能分出层次
+                tv.setBackgroundColor(0x33FFC107);
+            } else if (inRange) {
+                // 选区覆盖到的段落另用一层淡蓝底，与单段标记区分
+                tv.setBackgroundColor(0x2A2196F3);
+            }
+            java.util.List<A11y.Act> acts = new java.util.ArrayList<>();
+            acts.add(A11y.act(A11y.SPEAK, speaking ? "暂停朗读" : "朗读", this::toggleSpeak));
+            acts.add(A11y.act(A11y.MARK_PARA, marked ? "取消标记此段" : "标记此段",
+                    () -> toggleMark(para)));
+            acts.add(A11y.act(A11y.NOTE_PARA, nt != null && nt.note != null && !nt.note.isEmpty()
+                    ? "编辑此段笔记" : "为此段添加笔记", () -> addNoteDialog(para)));
+            acts.add(A11y.act(A11y.SEL_START, "设为此段选择起点",
+                    () -> pickSentence(para, true)));
+            acts.add(A11y.act(A11y.SEL_END, "设为此段选择终点",
+                    () -> pickSentence(para, false)));
+            acts.add(A11y.act(A11y.SEL_CLEAR, "取消已记录的起点", this::clearSelection));
+            acts.add(A11y.act(A11y.ADD_BOOKMARK, "加书签", this::addBookmarkAtCurrent));
+            acts.add(A11y.act(A11y.PREV_PAGE, "上一页", this::prevPage));
+            acts.add(A11y.act(A11y.NEXT_PAGE, "下一页", this::nextPage));
+            final boolean isLastText = (i == lastTextIdx);
+            final boolean last = lastPage;
+            final int paraIdx = i;
+            final String paraText = b.text;
+            // 分页模式：落到本页最后一段念完就翻页；连续流模式：快读到已加载内容的末尾时提前续加载
+            A11y.attachPageEnd(tv, scrollOnlyDelegate(),
+                    () -> onParaFocused(tv, paraIdx, isLastText, last, paraText),
+                    acts.toArray(new A11y.Act[0]));
+            tv.setOnLongClickListener(v -> {
+                showParaMenu(para);
+                return true;
+            });
             contentArea.addView(tv);
             if (outText != null) outText.append(b.text).append('\n');
         }
     }
 
-    /** 分页模式在页末放一个哨兵：读屏的连续朗读念到它，就自动翻下一页 */
-    private void addPageEndSentinel(boolean lastPage) {
-        if (flowActive() || lastPage) return;
-        View sentinel = new View(this);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(1, 1);
-        lp.topMargin = 0;
-        sentinel.setLayoutParams(lp);
-        sentinel.setFocusable(true);
-        sentinel.setFocusableInTouchMode(true);
-        sentinel.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_YES);
-        // 这个节点只是用来"读到页末"的信号，不能让它自己念出文字，所以描述只留一个零宽字符
-        sentinel.setContentDescription(ZERO_WIDTH);
-        sentinel.setAccessibilityDelegate(new View.AccessibilityDelegate() {
-            @Override
-            public void onInitializeAccessibilityNodeInfo(View host, AccessibilityNodeInfo info) {
-                super.onInitializeAccessibilityNodeInfo(host, info);
-                info.setContentDescription(ZERO_WIDTH);
-                info.setText(ZERO_WIDTH);
-                info.setClassName("android.view.View");
-                info.setFocusable(true);
-                info.setVisibleToUser(true);
-            }
-
-            @Override
-            public void sendAccessibilityEvent(View host, int eventType) {
-                super.sendAccessibilityEvent(host, eventType);
-                if (eventType == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED
-                        || eventType == android.view.accessibility.AccessibilityEvent.TYPE_VIEW_FOCUSED) {
-                    onReachPageEnd(lastPage);
-                }
-            }
-        });
-        contentArea.addView(sentinel);
-    }
-
     private static final String ZERO_WIDTH = "\u200b";
 
     private boolean sentinelBusy = false;
+    private int lastFocusedPara = -1;
+    private Runnable pendingFlip = null;
+    private long lastAutoFlipAt = 0;
+    private long lastFlowAutoScrollAt = 0;
+    private Runnable pendingFlowScroll = null;
+    private boolean suppressFocusOnce = false;
+
+    /** 读屏焦点进入某段：落在本页最后一段时，按这段字数估一个朗读时长，念完再翻页 */
+    private void onParaFocused(View host, int paraIdx, boolean isLastText, boolean lastPage, String text) {
+        if (flowActive()) {
+            // 连续滚动：焦点念到屏幕底部那一段时，往下滚一屏，并把读屏焦点移到新一屏首段。
+            // 只滚屏不挪焦点，读屏会把焦点拉回原处，看上去就是没翻页。
+            if (engine == null || flowEndPage < 0 || host == null) return;
+            int vh = scroll.getHeight();
+            if (vh <= 0) return;
+            int sy = scroll.getScrollY();
+            int bottomOnScreen = host.getBottom() - sy;
+            if (bottomOnScreen < vh - dp(96)) return;
+            // 屏幕里还有没念到的段落就不滚，避免一段一句连滚好几次，一滚就是好几页
+            int hostIdx = contentArea.indexOfChild(host);
+            for (int i = hostIdx + 1; i < contentArea.getChildCount(); i++) {
+                View v = contentArea.getChildAt(i);
+                if (v == null || v.getVisibility() != View.VISIBLE) continue;
+                if (v.getTop() - sy < vh - dp(24)) return;
+                break;
+            }
+            long now = System.currentTimeMillis();
+            if (now - lastFlowAutoScrollAt < 1400) return;
+            lastFlowAutoScrollAt = now;
+            int tailPara = engine.pages().get(flowEndPage).endPara;
+            if (paraIdx >= tailPara - 1 && flowEndPage < engine.pages().size() - 1 && !flowAppending) {
+                flowAppending = true;
+                appendFlowBatch();
+                flowAppending = false;
+            }
+            // 只把当前这段顶到屏幕最上方，后面的内容跟着升上来；焦点一个都不动。
+            // 前面几版都去改焦点，读屏的朗读被抢，才会读到几个字就跳。
+            if (pendingFlowScroll != null) {
+                ui.removeCallbacks(pendingFlowScroll);
+                pendingFlowScroll = null;
+            }
+            final View h = host;
+            pendingFlowScroll = () -> {
+                pendingFlowScroll = null;
+                if (!flowActive() || h.getParent() == null) return;
+                int top = Math.max(0, h.getTop());
+                scroll.scrollTo(0, top);
+            };
+            ui.postDelayed(pendingFlowScroll, 120);
+            return;
+        }
+        lastFocusedPara = paraIdx;
+        if (pendingFlip != null) {
+            ui.removeCallbacks(pendingFlip);
+            pendingFlip = null;
+        }
+        // 占位页整页只有一行提示，焦点一落上去就等于“到了页末”，
+        // 以前会立刻自动翻页，一页接一页把书滚到后面，还会抵消用户往回想翻的操作。
+        if (pagePending(pageIndex)) return;
+        if (lastPage || !isLastText) return;
+        if (style == null || !style.autoTurnOnFocus) return;
+        int len = text == null ? 0 : text.trim().length();
+        long est = Math.max(900L, Math.min(5000L, (long) len * 170L));
+        final int idx = paraIdx;
+        pendingFlip = () -> {
+            pendingFlip = null;
+            if (lastFocusedPara != idx) return;
+            onReachPageEnd(false);
+        };
+        ui.postDelayed(pendingFlip, est);
+    }
 
     private void onReachPageEnd(boolean lastPage) {
+        if (pendingFlip != null) {
+            ui.removeCallbacks(pendingFlip);
+            pendingFlip = null;
+        }
         if (sentinelBusy || lastPage || engine == null) return;
         if (!style.autoTurnOnFocus) return;
+        // 只在“当前这一页还没识别完”时拦：这一页整页只有一行提示，焦点一落上去
+        // 就等同页末，会一页接一页往后滚。已识别的页照旧自动翻，
+        // 不要因为下一页还在识别就把正常翻页拦掉——翻到未识别页时那边自己会停。
+        if (pagePending(pageIndex)) return;
+        long now = System.currentTimeMillis();
+        // 一次自动翻页至少间隔 900 毫秒：旧页面的焦点事件会在翻页后继续报上来，
+        // 不设间隔就会连着触发几次，一翻好几页。
+        if (now - lastAutoFlipAt < 900) return;
+        lastAutoFlipAt = now;
+        final int fromPage = pageIndex;
         sentinelBusy = true;
         ui.postDelayed(() -> {
             sentinelBusy = false;
             if (isFinishing() || engine == null) return;
             if (pageIndex >= engine.pages().size() - 1) return;
-            pageIndex++;
+            // 延时期间用户手动翻过页，就不再按旧的那次自动翻页执行
+            if (pageIndex != fromPage) return;
+            pageIndex = fromPage + 1;
             renderPage(true);
             focusA11yFirstOnPage();
         }, 320);
     }
 
+    /** 朗读期间把正文设为读屏不朗读：换页时焦点所在的旧段落被移除，
+     *  读屏会自动落到新页第一段并念一遍，与语音引擎重复；同一语音库时还会互相打断。
+     *  朗读结束即恢复。 */
+    private void setReaderA11yMuted(boolean muted) {
+        try {
+            if (contentArea == null) return;
+            contentArea.setImportantForAccessibility(muted
+                    ? View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
+                    : View.IMPORTANT_FOR_ACCESSIBILITY_YES);
+        } catch (Throwable ignore) {
+        }
+    }
+
     /** 把无障碍焦点直接交给当前页第一段，读屏就能接着往下念 */
     private void focusA11yFirstOnPage() {
-        if (contentArea == null || contentArea.getChildCount() == 0) return;
-        View first = contentArea.getChildAt(0);
-        first.requestFocus();
-        if (Build.VERSION.SDK_INT >= 21) {
-            first.performAccessibilityAction(
-                    android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+        if (suppressFocusOnce || speaking) {
+            suppressFocusOnce = false;
+            return;
         }
+        if (contentArea == null || contentArea.getChildCount() == 0) return;
+        final View first = contentArea.getChildAt(0);
+        Runnable give = () -> {
+            if (first.getParent() == null) return;
+            first.requestFocus();
+            if (Build.VERSION.SDK_INT >= 21) {
+                first.performAccessibilityAction(
+                        android.view.accessibility.AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+            }
+        };
+        give.run();
+        // 新页刚开始布局时焦点请求可能被丢掉，稍后再补两次
+        ui.postDelayed(give, 260);
+        ui.postDelayed(give, 760);
     }
 
     private void renderPage(boolean silent) {
         if (engine == null || book == null) return;
+        // 朗读中换页：旧段落被移除时读屏会把焦点落到新页第一段再念一遍，
+        // 只在这一瞬间把正文设为读屏不朗读，重建完成后立刻恢复；
+        // 不能整个朗读期间都屏蔽，否则读屏不会再触发页末事件，自动翻页就失效了。
+        final boolean muteForTts = speaking && !flowActive();
+        if (muteForTts) setReaderA11yMuted(true);
+        lastFocusedPara = -1;
+        navPara = -1;
+        if (pendingFlip != null) {
+            ui.removeCallbacks(pendingFlip);
+            pendingFlip = null;
+        }
         clamp();
         if (flowActive()) {
             renderFlow(pageIndex, silent);
@@ -769,7 +1258,7 @@ public class ReaderActivity extends Activity {
 
         StringBuilder pageText = new StringBuilder();
         renderRange(page.startPara, Math.min(page.endPara, engine.paraCount() - 1),
-                textPxExact, tf, pageText);
+                textPxExact, tf, pageText, pageIndex >= engine.pages().size() - 1);
 
         // 页眉、页脚
         String chapter = page.chapterTitle == null ? "" : page.chapterTitle;
@@ -786,13 +1275,19 @@ public class ReaderActivity extends Activity {
         applyChrome();
 
         // 逐句念的句间停顿很明显，把相邻短句拼成一段再交给语音引擎，听感会快不少
-        sentences = mergeSentences(TextUtil.splitSentences(pageText.toString()));
+        // 按标点原样切句，句界与标点一致，单句导航才不会读到半句或连读两句
+        sentences = TextUtil.splitSentences(pageText.toString());
         scroll.scrollTo(0, 0);
         seekProgress.setProgress((int) (1000L * pageIndex / Math.max(1, engine.pages().size() - 1)));
         updateSpeakButton();
+        if (!silent) {
+            int n = notesStore == null || sourceUri == null ? 0 : notesStore.countOnPage(sourceUri.toString(), pageIndex);
+            if (n > 0) announce("本页有 " + n + " 条笔记");
+        }
         animateIn();
         if (!speaking) focusFirstOnPage();
         savePosition();
+        if (muteForTts) ui.postDelayed(() -> setReaderA11yMuted(false), 700);
 
         if (speaking && continuous) {
             // 朗读中翻页后，从新页继续（由 onSpeakFinished 触发，这里不打断）
@@ -841,7 +1336,7 @@ public class ReaderActivity extends Activity {
             LayoutEngine.Page pg = engine.pages().get(p);
             renderRange(pg.startPara, Math.min(pg.endPara, engine.paraCount() - 1),
                     textPxExact, tf, sb);
-            all.addAll(mergeSentences(TextUtil.splitSentences(sb.toString())));
+            all.addAll(TextUtil.splitSentences(sb.toString()));
         }
         sentences = all;
         contentArea.post(this::collectFlowGeometry);
@@ -864,7 +1359,7 @@ public class ReaderActivity extends Activity {
             LayoutEngine.Page pg = engine.pages().get(p);
             renderRange(pg.startPara, Math.min(pg.endPara, engine.paraCount() - 1),
                     textPxExact, tf, sb);
-            all.addAll(mergeSentences(TextUtil.splitSentences(sb.toString())));
+            all.addAll(TextUtil.splitSentences(sb.toString()));
         }
         sentences = all;
         flowEndPage = to;
@@ -960,6 +1455,50 @@ public class ReaderActivity extends Activity {
             tvFooter.setText("第 " + (pageIndex + 1) + " / " + total + " 页   " + percent + "%   " + left);
         }
         applyChrome();
+    }
+
+    /**
+     * 自动翻屏：不走系统滚动动作（一次滚多少由读屏自己决定，会跳过内容），
+     * 改为把“正在念的这一段的下一段”顶到屏幕上方，再把焦点交给它，顺序衔接。
+     */
+    private void autoScrollFlowByA11y(View host) {
+        if (engine == null || host == null) return;
+        int hostIdx = contentArea.indexOfChild(host);
+        if (hostIdx < 0) return;
+        int nextIdx = -1;
+        for (int i = hostIdx + 1; i < contentArea.getChildCount(); i++) {
+            View v = contentArea.getChildAt(i);
+            if (v != null && v.getVisibility() == View.VISIBLE) { nextIdx = i; break; }
+        }
+        if (nextIdx < 0) {
+            if (flowEndPage < engine.pages().size() - 1) {
+                appendFlowBatch();
+                ui.postDelayed(() -> autoScrollFlowByA11y(host), 200);
+            }
+            return;
+        }
+        final View next = contentArea.getChildAt(nextIdx);
+        scroll.scrollTo(0, Math.max(0, next.getTop() - dp(24)));
+        ui.postDelayed(() -> {
+            if (!flowActive() || next.getParent() == null) return;
+            next.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+        }, 260);
+    }
+
+    /** 滚屏后把读屏焦点送到新一屏的第一段，连续朗读才会接着往下走 */
+    private void scrollNextA11yFocus() {
+        ui.postDelayed(() -> {
+            if (!flowActive()) return;
+            int sy = scroll.getScrollY();
+            // 只取屏幕上方刚露出的那一段，交给读屏接着念，不往后跳
+            for (int i = 0; i < contentArea.getChildCount(); i++) {
+                View v = contentArea.getChildAt(i);
+                if (v == null || v.getVisibility() != View.VISIBLE) continue;
+                if (v.getBottom() < sy + dp(24)) continue;
+                v.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+                break;
+            }
+        }, 320);
     }
 
     /** 连续流里"翻一页"就是滚一屏；滚到底就接着追加下一批 */
@@ -1059,6 +1598,10 @@ public class ReaderActivity extends Activity {
 
     /** 翻页后把读屏焦点交给新页的第一段，连续朗读才能顺着往下走 */
     private void focusFirstOnPage() {
+        if (suppressFocusOnce) {
+            suppressFocusOnce = false;
+            return;
+        }
         if (contentArea == null || contentArea.getChildCount() == 0) return;
         View first = contentArea.getChildAt(0);
         if (first.requestFocus()) {
@@ -1087,13 +1630,314 @@ public class ReaderActivity extends Activity {
         String c = chapter == null ? "" : chapter.trim();
         if (c.equals(lastAnnouncedChapter == null ? "" : lastAnnouncedChapter)) return;
         lastAnnouncedChapter = c;
-        if (!c.isEmpty()) announce("现在这一章是：" + c);
+        if (!c.isEmpty()) announce("当前章节：" + c);
+    }
+
+    /** 「重新识别」：仅识别当前这一页，本地还是在线这一次自己选，选完不记，下次默认回到本地 */
+    private void askReOcr() {
+        final Book bk = book;
+        if (bk == null || bk.pdfPath == null) {
+            announce("仅 PDF 支持重新识别");
+            return;
+        }
+        final int p = currentPdfPage();
+        if (p <= 0) {
+            announce("未定位到对应页码，请先翻页后重试");
+            return;
+        }
+        try {
+            android.widget.LinearLayout box = new android.widget.LinearLayout(this);
+            box.setOrientation(android.widget.LinearLayout.VERTICAL);
+            int pad = (int) (12 * getResources().getDisplayMetrics().density);
+            box.setPadding(pad, pad, pad, pad);
+            android.widget.Button b1 = new android.widget.Button(this);
+            b1.setText("本地重新识别第 " + p + " 页");
+            b1.setOnClickListener(v -> { dismissDialog(); reOcrPage(p, false); });
+            android.widget.Button b2 = new android.widget.Button(this);
+            b2.setText("本页云端高精度（按页扣额度）");
+            b2.setOnClickListener(v -> { dismissDialog(); reOcrPage(p, true); });
+            android.widget.Button b3 = new android.widget.Button(this);
+            b3.setText("整本云端精解析（按页扣额度）");
+            b3.setOnClickListener(v -> { dismissDialog(); confirmCloudDoc(); });
+            android.widget.Button b4 = new android.widget.Button(this);
+            b4.setText("取消");
+            b4.setOnClickListener(v -> dismissDialog());
+            android.widget.Button b0 = new android.widget.Button(this);
+            b0.setText("整本本地重新识别（逐页，耗时较长）");
+            b0.setOnClickListener(v -> { dismissDialog(); confirmLocalWholeBook(); });
+            box.addView(b0);
+            box.addView(b1);
+            box.addView(b2);
+            box.addView(b3);
+            box.addView(b4);
+            ocrDialog = new AlertDialog.Builder(this)
+                    .setTitle("重新识别")
+                    .setView(box)
+                    .create();
+            ocrDialog.show();
+        } catch (Throwable e) {
+            announce("打开失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
+    private AlertDialog ocrDialog;
+
+    private void dismissDialog() {
+        if (ocrDialog != null) {
+            try { ocrDialog.dismiss(); } catch (Throwable ignore) {}
+            ocrDialog = null;
+        }
+    }
+
+    /** 整本云端精解析：先讲清楚页数和额度，再动手 */
+    private void confirmCloudDoc() {
+        final Book bk = book;
+        if (bk == null || bk.pdfPath == null) {
+            announce("云端解析仅支持 PDF");
+            return;
+        }
+        final Prefs q = new Prefs(this);
+        if (!com.zz.reader.pro.core.OnlineOcr.looksConfigured(q.onlineAk(), q.onlineSk())) {
+            announce("未填写在线识别 Key，请先在识别设置中填写");
+            return;
+        }
+        final int pages = bk.pdfPageCount;
+        String msg = "共 " + pages + " 页，整本提交百度文档解析，按页扣减额度。中途退出后再次进入可继续处理，已完成部分不重复计费。";
+        try {
+            new AlertDialog.Builder(this)
+                    .setTitle("整本云端精解析")
+                    .setMessage(msg)
+                    .setPositiveButton("开始", (d, w) -> startCloudDoc())
+                    .setNegativeButton("取消", null)
+                    .show();
+        } catch (Throwable e) {
+            announce("打开失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
+    }
+
+    private void startCloudDoc() {
+        final Book bk = book;
+        if (bk == null || bk.pdfPath == null) return;
+        final Prefs q = new Prefs(this);
+        com.zz.reader.pro.core.CloudDocRunner.run(this, new java.io.File(bk.pdfPath), bk.ocrDir,
+                bk.pdfPageCount, q.onlineAk(), q.onlineSk(),
+                new com.zz.reader.pro.core.CloudDocRunner.Cb() {
+                    @Override public void msg(String s) {
+                        ui.post(() -> announce(s));
+                    }
+
+                    @Override public void done(int pagesDone, int files) {
+                        ui.post(() -> {
+                            refreshFromCloudCache();
+                            announce("云端解析完成，已保存 " + pagesDone + " 页");
+                        });
+                    }
+
+                    @Override public void fail(String s) {
+                        ui.post(() -> announce("云端解析中断：" + s + "；下次打开可继续"));
+                    }
+                });
+    }
+
+    /** 云端结果已经写进每页缓存，把内存里的章节按缓存重填一遍 */
+    private void refreshFromCloudCache() {
+        Book bk = book;
+        if (bk == null || bk.ocrDir == null) return;
+        for (java.util.Map.Entry<Integer, Chapter> e : bk.pdfPages.entrySet()) {
+            int no = e.getKey();
+            Chapter c = e.getValue();
+            java.io.File f = new java.io.File(bk.ocrDir, "p" + no + ".txt");
+            if (!f.isFile() || f.length() == 0) continue;
+            String t = com.zz.reader.pro.core.CacheIO.read(f);
+            if (t.trim().isEmpty() || "[[PAGE_IMAGE]]".equals(t.trim())
+                    || com.zz.reader.pro.core.PdfBookParser.EMPTY_PAGE_MARK.equals(t.trim())) continue;
+            c.items.clear();
+            c.addText(t);
+            c.pendingOcr = false;
+        }
+        bk.invalidateBlocks();
+        ocrDirty = false;
+        buildLayout(true);
+    }
+
+    /** 重排第几页不等于 PDF 第几页，按章节里的原始页号换回去 */
+    private int currentPdfPage() {
+        if (book == null) return -1;
+        int p = pageIndex + 1;
+        try {
+            if (engine != null && pageIndex >= 0 && pageIndex < engine.pages().size()) {
+                p = engine.pages().get(pageIndex).chapterIndex + 1;
+            }
+        } catch (Throwable ignore) {
+        }
+        p = Math.max(1, Math.min(book.pdfPageCount <= 0 ? p : book.pdfPageCount, p));
+        return p;
+    }
+
+    private void reOcrPage(final int p, final boolean online) {
+        final Book bk = book;
+        if (bk == null || bk.pdfPages == null || bk.pdfPath == null) {
+            announce("仅 PDF 支持重新识别");
+            return;
+        }
+        final Prefs q = new Prefs(this);
+        if (online && !com.zz.reader.pro.core.OnlineOcr.looksConfigured(q.onlineAk(), q.onlineSk())) {
+            announce("未填写在线识别 Key，请先在识别设置中填写");
+            return;
+        }
+        if (online && q.onlineQuotaOut()) {
+            announce("本月在线识别次数已用完，请改用本地识别");
+            return;
+        }
+        final Chapter ch = bk.pdfPages.get(p);
+        if (ch == null) {
+            announce("第 " + p + " 页没有可识别内容");
+            return;
+        }
+        announce(online ? "正在在线识别第 " + p + " 页，请稍候" : "正在本地识别第 " + p + " 页");
+        if (online) {
+            com.zz.reader.pro.core.OnlineOcr.progress = (done, total) -> {
+                if (total <= 1) return;
+                ui.post(() -> announce("云端识别中，已完成 " + done + " / " + total + " 段"));
+            };
+        } else {
+            com.zz.reader.pro.core.OcrEngine.progress = (phase, done, total) -> {
+                if (total <= 1) return;
+                ui.post(() -> announce("检测".equals(phase)
+                        ? "正在查找文字区域，第 " + done + " / " + total + " 段"
+                        : "正在识别文字，已完成 " + done + " / " + total + " 行"));
+            };
+        }
+        final java.io.File pdfFile = new java.io.File(bk.pdfPath);
+        new Thread(() -> {
+            String tx = "";
+            String err = null;
+            try {
+                com.zz.reader.pro.core.OcrEngine o = com.zz.reader.pro.core.OcrEngine.get();
+                android.graphics.Bitmap pg = o.renderPage(pdfFile, p - 1, online ? 1600 : 1400);
+                if (pg != null) {
+                    if (online) {
+                        boolean loc = q.onlineWithLoc() || !q.onlinePrecise();
+                        java.io.File wmDir = q.watermarkFilter() ? bk.ocrDir : null;
+                        if (q.onlineLocalLayout()) {
+                            java.util.List<com.zz.reader.pro.core.OnlineOcr.Line> ls =
+                                    com.zz.reader.pro.core.OnlineOcr.lines(pg, q.onlineAk(), q.onlineSk(),
+                                            q.onlinePrecise(), true, wmDir, p);
+                            tx = o.assembleOnline(pg, ls, wmDir, p);
+                        } else {
+                            tx = com.zz.reader.pro.core.OnlineOcr.recognize(pg, q.onlineAk(), q.onlineSk(), q.onlinePrecise(), loc, wmDir, p);
+                        }
+                        if (tx != null && !tx.trim().isEmpty()) q.bumpOnlineUsed();
+                    } else {
+                        tx = o.recognize(pg, q.watermarkFilter() ? bk.ocrDir : null, p);
+                    }
+                    pg.recycle();
+                }
+            } catch (Throwable e) {
+                if (online && com.zz.reader.pro.core.OnlineOcr.quotaOut) q.setOnlineQuotaOut(true);
+                err = com.zz.reader.pro.core.OnlineOcr.lastError;
+                if (err == null || err.isEmpty()) {
+                    Throwable c = e;
+                    boolean to = false, host = false;
+                    while (c != null) {
+                        if (c instanceof java.net.SocketTimeoutException) to = true;
+                        if (c instanceof java.net.UnknownHostException) host = true;
+                        c = c.getCause();
+                    }
+                    if (to) err = "云端识别超时，请检查网络后重试";
+                    else if (host) err = "网络不可用，请检查网络连接";
+                    else {
+                        String m = e.getMessage();
+                        err = "云端识别失败：" + (m == null || m.trim().isEmpty() ? e.getClass().getSimpleName() : m);
+                    }
+                }
+            }
+            com.zz.reader.pro.core.OnlineOcr.progress = null;
+            com.zz.reader.pro.core.OcrEngine.progress = null;
+            final String tx0 = tx == null ? "" : tx;
+            final String err0 = err;
+            if (tx0.trim().isEmpty()) {
+                ui.post(() -> announce(err0 == null ? "本页未识别出文字" : err0));
+                return;
+            }
+            if (bk.ocrDir != null) {
+                com.zz.reader.pro.core.CacheIO.write(
+                        new java.io.File(bk.ocrDir, "p" + p + ".txt"), tx0);
+            }
+            ui.post(() -> {
+                ch.items.clear();
+                ch.addText(tx0);
+                ch.pendingOcr = false;
+                bk.invalidateBlocks();
+                if (!speaking) buildLayout(true);
+                else ocrDirty = true;
+                announce("第 " + p + " 页已重新识别");
+            });
+        }).start();
+    }
+
+    private void updateOcrStatusButton() {
+        View b = findViewById(R.id.btnOcrStatus);
+        if (b == null) return;
+        b.setVisibility(OCR_ACTIVE ? View.VISIBLE : View.GONE);
+    }
+
+    /** 识别状态：总页数、已识别页数、剩余页数，可随时返回或关闭 */
+    private void showOcrStatus() {
+        int total = OCR_TOTAL;
+        int done = Math.min(OCR_DONE, total);
+        String msg = OCR_ACTIVE
+                ? "共 " + total + " 页，已识别 " + done + " 页，剩余 " + Math.max(0, total - done) + " 页。"
+                : "当前没有正在进行的识别任务。";
+        if (OCR_QUOTA_OUT) msg += "本月在线识别次数已用完，已改用本地识别。";
+        new AlertDialog.Builder(this)
+                .setTitle("识别状态")
+                .setMessage(msg)
+                .setPositiveButton("返回", null)
+                .setNeutralButton("朗读阅读状态", (d, w) -> announceReaderState())
+                .setNegativeButton("关闭窗口", null)
+                .show();
+    }
+
+    /** 把当前阅读与识别状态一次念清楚，便于定位“翻不了页”这类问题出在哪一环 */
+    private void announceReaderState() {
+        String mode = flowActive() ? "连续滚动版式" : "整页翻页版式";
+        int total = engine == null ? 0 : engine.pages().size();
+        boolean pend = pagePending(pageIndex);
+        String ocr = OCR_ACTIVE
+                ? "识别中，已完成 " + OCR_DONE + " 页，共 " + OCR_TOTAL + " 页"
+                : "当前没有识别任务";
+        String auto = style != null && style.autoTurnOnFocus ? "自动翻页开启" : "自动翻页关闭";
+        String speak = speaking ? "正在朗读" : "未在朗读";
+        announce(mode + "；共 " + total + " 个页；当前第 " + (pageIndex + 1) + " 页；"
+                + (pend ? "本页尚未识别完成" : "本页已识别") + "；"
+                + ocr + "；" + auto + "；" + speak);
     }
 
     private void updateSpeakButton() {
+        // 工具栏藏起来的时候，这条动作就是唯一的入口：在正文上说"开始朗读"，就从当前位置一直往下读
+        A11y.attach(scroll, null,
+                A11y.act(A11y.SPEAK, speaking ? "暂停朗读" : "开始朗读", this::toggleSpeak),
+                A11y.act(A11y.PREV_PAGE, "上一页", this::prevPage),
+                A11y.act(A11y.NEXT_PAGE, "下一页", this::nextPage));
+        updateOcrStatusButton();
         btnSpeak.setText(speaking ? "暂停" : "朗读");
         btnSpeak.setContentDescription(speaking
                 ? "暂停朗读" : "从当前页开始朗读，会一直读到书末");
+        int nav = speakSession ? View.VISIBLE : View.GONE;
+        btnSpeakPrev.setVisibility(nav);
+        btnSpeakNext.setVisibility(nav);
+        btnGran.setVisibility(nav);
+        btnCloseSpeak.setVisibility(nav);
+        String unit = speakParaMode ? "段" : "句";
+        btnSpeakPrev.setText("上一" + unit);
+        btnSpeakNext.setText("下一" + unit);
+        btnSpeakPrev.setContentDescription("朗读上一" + unit);
+        btnSpeakNext.setContentDescription("朗读下一" + unit);
+        btnGran.setText(speakParaMode ? "按段导航" : "按句导航");
+        btnGran.setContentDescription("当前为按" + unit + "导航，点按切换为按"
+                + (speakParaMode ? "句" : "段") + "导航");
+        refreshSpeakNotification();
     }
 
     private void savePosition() {
@@ -1143,16 +1987,36 @@ public class ReaderActivity extends Activity {
 
     // ---------------------------------------------------------------- 翻页
 
+    private boolean countsAnnounced = false;
+    private long userNavAt = 0;
+    private int navAnchorChapter = -1;
+
     private void goPage(int index) {
         if (engine == null) return;
+        userNavAt = System.currentTimeMillis();
+        // 后台刚认完的页只是把结果写进书里了，当前版式还是旧文字（仍是“正在排队识别”）。
+        // 翻页时必须重建一次版式，才能把这页的新文字显示出来；
+        // 重建是异步的，所以先记下目标页所属的章号，建完按章回位，不会被拽回别的地方。
+        if (index >= 0 && index < engine.pages().size()) navAnchorChapter = chapterIndexOfPage(index);
+        if (ocrDirty && !flowActive()) {
+            ocrDirty = false;
+            buildLayout(true);
+        }
+        // 用户手动翻页时，把还在倒计时的自动翻页一并撤掉，
+        // 否则刚往回翻一页，自动翻页又把人推回下一页，看起来就是“翻不了页”。
+        if (pendingFlip != null) {
+            ui.removeCallbacks(pendingFlip);
+            pendingFlip = null;
+        }
+        lastFocusedPara = -1;
         if (flowActive()) {
             int total = engine.pages().size();
             if (index < 0) {
-                announce("已经是第一页");
+                announce("已是第一页");
                 return;
             }
             if (index >= total) {
-                announce("已经是最后一页");
+                announce("已是最后一页");
                 if (speaking) stopSpeak();
                 return;
             }
@@ -1163,25 +2027,532 @@ public class ReaderActivity extends Activity {
             return;
         }
         if (index < 0) {
-            announce("已经是第一页");
+            announce("已是第一页");
             return;
         }
         if (index >= engine.pages().size()) {
-            announce("已经是最后一页");
+            announce("已是最后一页");
             if (speaking) stopSpeak();
             return;
         }
         boolean wasSpeaking = speaking;
         if (wasSpeaking) tts.stop();
         pageIndex = index;
+        navAnchorChapter = chapterIndexOfPage(index);
         renderPage(false);
         if (wasSpeaking) startSpeak(0, true);
+    }
+
+    /** 当前排版页落在第几章（PDF 里就是第几页，1 章 1 页） */
+    private int chapterIndexOfPage(int page) {
+        if (engine == null || engine.pages().isEmpty()) return -1;
+        int p = Math.max(0, Math.min(page, engine.pages().size() - 1));
+        int para = engine.pages().get(p).startPara;
+        return book == null ? -1 : book.chapterOfBlock(Math.max(0, Math.min(para, book.blocks().size() - 1)));
+    }
+
+    /** 第 ci 章的第一个排版块序号；找不到时退回 -1 */
+    private int firstParaOfChapter(int ci) {
+        if (book == null || ci < 0) return -1;
+        java.util.List<Book.Block> bs = book.blocks();
+        for (int i = 0; i < bs.size(); i++) {
+            if (bs.get(i).chapterIndex == ci) return i;
+        }
+        return -1;
     }
 
     /** 朗读按钮和转子里的朗读走同一套 */
     private void toggleSpeak() {
         if (speaking) stopSpeak();
         else startSpeak(flowActive() ? currentPageSentenceStart() : 0, true);
+    }
+
+    /** 原版式：把这一页按书原本的版面画出来看 */
+    /** 有没有可用的原版式数据：网页那套（EPUB/Kindle）真解出来了，或者 PDF 文件还在 */
+    private boolean originalAvailable() {
+        if (book == null) return false;
+        if (book.origDir != null && !book.origPages.isEmpty()) {
+            for (String[] p : book.origPages) {
+                if (new java.io.File(book.origDir, p[0]).isFile()) return true;
+            }
+        }
+        return book.pdfPath != null && new java.io.File(book.pdfPath).isFile();
+    }
+
+    private void openOriginal() {
+        if (book == null) return;
+        // EPUB / Kindle 走网页渲染这条
+        if (book.origDir != null && !book.origPages.isEmpty()) {
+            openOriginalHtml();
+            return;
+        }
+        if (book.pdfPath != null && new java.io.File(book.pdfPath).isFile()) {
+            openPdfOriginal();
+            return;
+        }
+        // 以前导入的书没解原始网页，源文件还在就当场补一份，进度笔记都不动
+        if (origSourceAvailable()) {
+            prepareOriginalHtml();
+            return;
+        }
+        announce("原版式数据不可用");
+    }
+
+    /** 能不能补出原版式：EPUB 的源文件还在就行（MOBI 得重新导入那一次） */
+    private boolean origSourceAvailable() {
+        if (book == null) return false;
+        if (book.pdfPath != null && new java.io.File(book.pdfPath).isFile()) return true;
+        String fmt = book.format == null ? "" : book.format.toUpperCase();
+        if (!(fmt.contains("EPUB") || fmt.contains("MOBI") || fmt.contains("AZW") || fmt.contains("PRC"))) {
+            return false;
+        }
+        return book.sourcePath != null && !book.sourcePath.isEmpty()
+                && new java.io.File(book.sourcePath).isFile() && book.mediaDir != null;
+    }
+
+    private void prepareOriginalHtml() {
+        final Book b = book;
+        String fmt = b.format == null ? "" : b.format.toUpperCase();
+        if (!fmt.contains("EPUB")) {
+            announce("需重新导入本书后才能使用原版式");
+            return;
+        }
+        announce("正在生成原版式");
+        new Thread(() -> {
+            boolean ok = false;
+            try {
+                ok = com.zz.reader.pro.core.EpubParser.exportOriginalOnly(
+                        new java.io.File(b.sourcePath), b.mediaDir, b);
+            } catch (Throwable ignore) {
+            }
+            final boolean okf = ok;
+            ui.post(() -> {
+                if (book != b) return;
+                if (okf && b.origDir != null && !b.origPages.isEmpty()) {
+                    findViewById(R.id.btnOriginal).setVisibility(View.VISIBLE);
+                    openOriginalHtml();
+                } else {
+                    announce("未能提取原版式，已切换为重排版");
+                }
+            });
+        }).start();
+    }
+
+    private void openPdfOriginal() {
+        int pdfPageStart = 1;
+        try {
+            if (engine != null && pageIndex >= 0 && pageIndex < engine.pages().size()) {
+                pdfPageStart = engine.pages().get(pageIndex).chapterIndex + 1;
+            }
+        } catch (Throwable ignore) {
+        }
+        final int pdfPage = pdfPageStart;
+        // 直接进去，不再二次确认
+        android.content.Intent it = new android.content.Intent(this, PdfViewActivity.class);
+        it.putExtra(PdfViewActivity.EXTRA_PDF, book.pdfPath);
+        it.putExtra(PdfViewActivity.EXTRA_PAGE, pdfPage);
+        it.putExtra(PdfViewActivity.EXTRA_TITLE, book.title);
+        if (book.ocrDir != null) {
+            it.putExtra(PdfViewActivity.EXTRA_OCR, book.ocrDir.getAbsolutePath());
+        }
+        startActivity(it);
+    }
+
+    /** EPUB / Kindle 的原版式：拿书里原本的网页和样式渲染 */
+    private void openOriginalHtml() {
+        String[] pages = new String[book.origPages.size()];
+        for (int i = 0; i < pages.length; i++) {
+            String[] p = book.origPages.get(i);
+            pages[i] = p[0] + "\t" + (p[1] == null ? "" : p[1]);
+        }
+        int start = 0;
+        try {
+            if (engine != null && pageIndex >= 0 && pageIndex < engine.pages().size()) {
+                int ci = engine.pages().get(pageIndex).chapterIndex;
+                start = Math.max(0, Math.min(ci, pages.length - 1));
+            }
+        } catch (Throwable ignore) {
+        }
+        // 直接进去，不再二次确认
+        android.content.Intent it = new android.content.Intent(this, HtmlOrigActivity.class);
+        it.putExtra(HtmlOrigActivity.EXTRA_DIR, book.origDir);
+        it.putExtra(HtmlOrigActivity.EXTRA_TITLE, book.title);
+        it.putExtra(HtmlOrigActivity.EXTRA_PAGES, pages);
+        startActivity(it);
+    }
+
+    private static final int REQ_EXPORT_TEXT = 9101;
+    private String pendingExportText;
+
+    private static final int REQ_EXPORT_EPUB = 9103;
+    private static final int REQ_EXPORT_TEXT_EPUB = 9104;
+    private volatile boolean epubCancel;
+    private boolean pendingEpubFast;
+    private AlertDialog epubDialog;
+
+    /** 已是纯文本的书，本身就以文本交付，不再提供导出入口 */
+    private boolean alreadyPlainText() {
+        if (book == null) return true;
+        String f = book.format == null ? "" : book.format.trim().toUpperCase();
+        return f.equals("TXT") || f.equals("TEXT") || f.equals("MARKDOWN");
+    }
+
+    /** 导出为：先选目标格式，再选保存位置 */
+    private void askExportAs() {
+        if (book == null) return;
+        final boolean pdf = book.pdfPath != null;
+        String[] items = pdf
+                ? new String[]{"纯文本 TXT", "纯文本 EPUB（只含文字）", "带插图的 EPUB（逐页识别）"}
+                : new String[]{"纯文本 TXT", "纯文本 EPUB"};
+        new AlertDialog.Builder(this)
+                .setTitle("导出为")
+                .setItems(items, (d, which) -> {
+                    if (pdf) {
+                        if (which == 0) exportWholeText();
+                        else if (which == 1) pickEpubTarget(false, false);   // 只导文字也必须用准确模型，不降识别质量
+                        else askEpubImages();
+                    } else {
+                        if (which == 0) exportWholeText();
+                        else exportTextEpub();
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    /** PDF 导带插图的 EPUB：逐页识别耗时较长，再让用户选精导或快导 */
+    private void askEpubImages() {
+        new AlertDialog.Builder(this)
+                .setTitle("导出成带插图的 EPUB")
+                .setMessage("将逐页重新识别本书，并把页上的插图裁切后插入对应段落之后。"
+                        + "页数较多时需要较长时间，过程中可以取消。"
+                        + "导出期间锁屏后仍继续识别；若系统限制后台运行，请关闭本应用的电池优化。"
+                        + "完成时会给出确认提示，跳过页与未识别出文字的页会逐一点名。")
+                .setPositiveButton("精导（准确，较慢）", (d, w) -> pickEpubTarget(false, true))
+                .setNeutralButton("快导（快速，略差）", (d, w) -> pickEpubTarget(true, true))
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private boolean pendingEpubWithImages = true;
+
+    private void pickEpubTarget(boolean fast, boolean withImages) {
+        final String title = book == null || book.title == null ? "" : book.title.trim();
+        pendingEpubFast = fast;
+        pendingEpubWithImages = withImages;
+        try {
+            String safe = title.isEmpty() ? "book" : title.replaceAll("[\\\\/:*?\"<>|]", "_");
+            if (safe.length() > 40) safe = safe.substring(0, 40);
+            android.content.Intent it = new android.content.Intent(
+                    android.content.Intent.ACTION_CREATE_DOCUMENT);
+            it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            it.setType("application/epub+zip");
+            it.putExtra(android.content.Intent.EXTRA_TITLE, safe + ".epub");
+            it.addFlags(android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            startActivityForResult(it, REQ_EXPORT_EPUB);
+        } catch (Throwable e) {
+            announce("无法打开保存界面");
+        }
+    }
+
+    /** 非 PDF 的书直接把已解析的章节写成纯文本 EPUB，不重新识别 */
+    private void exportTextEpub() {
+        if (book == null) return;
+        final Book bk = book;
+        final String title = bk.title == null ? "" : bk.title.trim();
+        try {
+            String safe = title.isEmpty() ? "book" : title.replaceAll("[\\\\/:*?\"<>|]", "_");
+            if (safe.length() > 40) safe = safe.substring(0, 40);
+            android.content.Intent it = new android.content.Intent(
+                    android.content.Intent.ACTION_CREATE_DOCUMENT);
+            it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            it.setType("application/epub+zip");
+            it.putExtra(android.content.Intent.EXTRA_TITLE, safe + ".epub");
+            startActivityForResult(it, REQ_EXPORT_TEXT_EPUB);
+        } catch (Throwable e) {
+            announce("无法打开保存界面");
+        }
+    }
+
+    private void startEpubExport(android.net.Uri uri) {
+        final Book bk = book;
+        if (bk == null || bk.pdfPath == null) return;
+        final String title = bk.title == null ? "" : bk.title.trim();
+        final java.io.File pdf = new java.io.File(bk.pdfPath);
+        final boolean fast = pendingEpubFast;
+        final boolean withImages = pendingEpubWithImages;
+        // 把写权限留住：进程被杀、关机重启后再点"继续导出"，还能写进同一个文件
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+        } catch (Throwable ignore) {
+        }
+
+        if (android.os.Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            try {
+                requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 9911);
+            } catch (Throwable ignore) {
+            }
+        }
+
+        final long t0 = System.currentTimeMillis();
+        final android.widget.TextView tv = new android.widget.TextView(this);
+        int pad = dp(16);
+        tv.setPadding(pad, pad, pad, pad);
+        tv.setText("正在准备…");
+        epubDialog = new AlertDialog.Builder(this)
+                .setTitle(withImages ? "正在导出 EPUB" : "正在导出纯文本 EPUB")
+                .setView(tv)
+                .setNegativeButton("取消", (d, w) -> EpubExportService.cancel(this))
+                .setCancelable(false)
+                .create();
+        epubDialog.show();
+
+        // 全书已识别完成：直接把内存里现成的文字与插图写成 EPUB，
+        // 不再重新渲染页面、不再跑第二遍识别。
+        if (!bk.needsOcr) {
+            announce("全书已识别完成，直接使用现有识别结果导出");
+            tv.setText("正在写入文件…");
+            new Thread(() -> {
+                String err = null;
+                int chapters = 0;
+                java.io.OutputStream os = null;
+                try {
+                    os = getContentResolver().openOutputStream(uri, "w");
+                    if (os == null) throw new java.io.IOException("无法写入目标文件");
+                    chapters = com.zz.reader.pro.core.BookEpubWriter.write(bk, os, title, withImages);
+                } catch (Throwable e) {
+                    err = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+                } finally {
+                    try { if (os != null) os.close(); } catch (Throwable ignore) {}
+                }
+                final String ferr = err;
+                final int n = chapters;
+                ui.post(() -> {
+                    try { if (epubDialog != null) epubDialog.dismiss(); } catch (Throwable ignore) {}
+                    epubDialog = null;
+                    if (ferr != null) {
+                        announce("导出失败：" + ferr);
+                    } else {
+                        announce("导出完成，共 " + n + " 章，用时 " + clock(t0));
+                    }
+                });
+            }, "epub-from-book").start();
+            return;
+        }
+
+        announce(!withImages ? "已开始导出纯文本 EPUB，锁屏后继续识别"
+                : (fast ? "快导已开始，锁屏后继续识别" : "精导已开始，锁屏后继续识别"));
+
+        EpubExportService.start(this, uri, pdf, title,
+                prefs.watermarkFilter() ? bk.ocrDir : null, bk.ocrDir, fast, withImages);
+        final android.os.Handler h = new android.os.Handler(android.os.Looper.getMainLooper());
+        final Runnable poll = new Runnable() {
+            @Override
+            public void run() {
+                if (epubDialog == null) return;
+                int d = EpubExportService.done, t = EpubExportService.total;
+                if (t > 0) {
+                    tv.setText("已识别 " + d + " / " + t + " 页\n已用 " + clock(t0)
+                            + "\n锁屏后继续识别");
+                } else {
+                    tv.setText("正在打开这本书…\n已用 " + clock(t0));
+                }
+                String fin = EpubExportService.finishMsg;
+                if (fin != null && !EpubExportService.running) {
+                    EpubExportService.finishMsg = null;
+                    try { epubDialog.dismiss(); } catch (Throwable ignore) {}
+                    epubDialog = null;
+                    announce(fin + "，用时 " + clock(t0));
+                    maybeShowEpubResult();
+                    return;
+                }
+                h.postDelayed(this, 800);
+            }
+        };
+        h.postDelayed(poll, 400);
+    }
+
+    /** 上一次导出的结论：没点过「确定」就弹出来，点过就不再打扰 */
+    private void maybeShowEpubResult() {
+        try {
+            final android.content.SharedPreferences p =
+                    getSharedPreferences("zz_epub_last", MODE_PRIVATE);
+            if (p.getBoolean("acked", true)) return;
+            String msg = p.getString("msg", null);
+            if (msg == null || msg.trim().isEmpty()) {
+                p.edit().putBoolean("acked", true).apply();
+                return;
+            }
+            if (isFinishing()) return;
+            String title;
+            if (EpubExportService.running) return;
+            String state = p.getString("state", "");
+            if ("已完成".equals(state)) title = "导出完成";
+            else if ("已取消".equals(state)) title = "导出已取消";
+            else title = "导出失败";
+            final AlertDialog dlg = new AlertDialog.Builder(this)
+                    .setTitle(title)
+                    .setMessage(msg + "\n点击「确定」关闭这条提示。")
+                    .setPositiveButton("确定", (d, w) -> p.edit().putBoolean("acked", true).apply())
+                    .setCancelable(false)
+                    .create();
+            dlg.setOnShowListener(d -> {
+                try {
+                    dlg.getButton(AlertDialog.BUTTON_POSITIVE).requestFocus();
+                } catch (Throwable ignore) {
+                }
+            });
+            dlg.show();
+            announce(msg);
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private static String clock(long t0) {
+        long s = Math.max(0, (System.currentTimeMillis() - t0) / 1000);
+        if (s < 60) return s + " 秒";
+        return (s / 60) + " 分 " + (s % 60) + " 秒";
+    }
+
+    /** 把整本书的文字导成一个 TXT：只要正文，插图说明、页码、自动凑的标题都不写出去 */
+    private void exportWholeText() {
+        if (book == null) return;
+        final int pending = pendingPageCount();
+        if (pending > 0) {
+            pendingTextExport = true;
+            if (!ocrStarted) startOcrWorker();
+            announce("本书还有 " + pending + " 页未识别，将先完成全书识别，识别结束后自动导出");
+            return;
+        }
+        doExportWholeText();
+    }
+
+    private boolean pendingTextExport = false;
+
+    /** 待识别页数：仅统计仍挂着排队提示的页 */
+    private int pendingPageCount() {
+        if (book == null || book.chapters == null) return 0;
+        int n = 0;
+        for (Chapter c : book.chapters) {
+            if (c == null || !c.pendingOcr) continue;
+            boolean placeholder = false;
+            for (Chapter.Item it : c.items) {
+                if (it != null && !it.isImage && it.text != null
+                        && it.text.contains("（该页正在排队识别")) {
+                    placeholder = true;
+                    break;
+                }
+            }
+            if (placeholder) n++;
+        }
+        return n;
+    }
+
+    private void doExportWholeText() {
+        if (book == null) return;
+        if (pendingPageCount() > 0) {
+            pendingTextExport = false;
+            announce("仍有页面未识别完成，导出已取消，请待识别完成后再导出");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        String title = book.title == null ? "" : book.title.trim();
+        if (!title.isEmpty()) sb.append(title).append("\n");
+        String author = book.author == null ? "" : book.author.trim();
+        if (!author.isEmpty()) sb.append(author).append("\n");
+        if (sb.length() > 0) sb.append("\n");
+
+        int blocks = 0;
+        StringBuilder body = new StringBuilder();
+        for (Chapter c : book.chapters) {
+            if (c == null) continue;
+            // 自动凑出来的标题（"第 3 页""第 5 节"这种）不算书的正文，不导
+            if (!c.autoTitle && c.title != null && !c.title.trim().isEmpty()) {
+                if (body.length() > 0) body.append("\n");
+                body.append(c.title.trim()).append("\n\n");
+            }
+            for (Chapter.Item it : c.items) {
+                if (it == null || it.isImage) continue;   // 插图不写，也不写"第几页插图"这种说明
+                String tx = it.text == null ? "" : it.text.trim();
+                if (tx.isEmpty()) continue;
+                // 排队提示与「整页图片未能画出」属占位文案，不写入文件
+                if (tx.contains("（该页正在排队识别")) continue;
+                if (tx.startsWith("（第 ") && tx.contains("页是整页图片")) continue;
+                body.append(tx).append("\n");
+                blocks++;
+            }
+            if (body.length() > 0 && !body.toString().endsWith("\n\n")) body.append("\n");
+        }
+        if (blocks == 0 || body.length() == 0) {
+            announce("没有可导出的文字");
+            return;
+        }
+        sb.append(body.toString().trim()).append("\n");
+        pendingExportText = sb.toString();
+
+        try {
+            String safe = title.isEmpty() ? "book" : title.replaceAll("[\\\\/:*?\"<>|]", "_");
+            if (safe.length() > 40) safe = safe.substring(0, 40);
+            android.content.Intent it = new android.content.Intent(android.content.Intent.ACTION_CREATE_DOCUMENT);
+            it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
+            it.setType("text/plain");
+            it.putExtra(android.content.Intent.EXTRA_TITLE, safe + ".txt");
+            startActivityForResult(it, REQ_EXPORT_TEXT);
+        } catch (Throwable e) {
+            announce("无法打开保存界面");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, android.content.Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == REQ_EXPORT_EPUB) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                final android.net.Uri u = data.getData();
+                readerRoot.post(() -> startEpubExport(u));
+            }
+            return;
+        }
+        if (req == REQ_EXPORT_TEXT_EPUB) {
+            if (res == RESULT_OK && data != null && data.getData() != null) {
+                final android.net.Uri u = data.getData();
+                final Book bk = book;
+                if (bk == null) return;
+                final String t = bk.title == null ? "" : bk.title.trim();
+                final String a = bk.author == null ? "" : bk.author.trim();
+                new Thread(() -> {
+                    String msg;
+                    try (java.io.OutputStream out = getContentResolver().openOutputStream(u)) {
+                        if (out == null) throw new Exception("写不进去");
+                        int n = com.zz.reader.pro.core.TextEpubExport.write(bk, out, t, a);
+                        msg = "已导出纯文本 EPUB，共 " + n + " 段";
+                    } catch (Throwable e) {
+                        String why = e.getMessage() == null
+                                ? e.getClass().getSimpleName() : e.getMessage();
+                        msg = "导出失败：" + why;
+                    }
+                    final String m = msg;
+                    runOnUiThread(() -> announce(m));
+                }, "text-epub-export").start();
+            }
+            return;
+        }
+        if (req != REQ_EXPORT_TEXT) return;
+        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        String text = pendingExportText;
+        pendingExportText = null;
+        if (text == null) return;
+        try (java.io.OutputStream out = getContentResolver().openOutputStream(data.getData(), "wt")) {
+            if (out == null) throw new Exception("写不进去");
+            out.write(text.getBytes("UTF-8"));
+        } catch (Throwable e) {
+            announce("保存失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+            return;
+        }
+        announce("已导出，共 " + text.length() + " 字");
     }
 
     private void nextPage() {
@@ -1224,9 +2595,9 @@ public class ReaderActivity extends Activity {
         bottomBar.setVisibility(visible ? View.VISIBLE : View.GONE);
         applyChrome();
         if (visible) {
-            announce("工具栏已打开");
+            announce("工具栏已显示");
         } else {
-            announce("工具栏已收起");
+            announce("工具栏已隐藏");
         }
     }
 
@@ -1275,40 +2646,40 @@ public class ReaderActivity extends Activity {
                 info.setScrollable(true);
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x01000001, "上一页"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x01000002, "下一页"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x01000003, "从这里朗读到书末"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x01000004, "停止朗读"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x01000005, "打开阅读工具栏"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x01000006, "收起工具栏"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020001, "上一页"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020002, "下一页"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020003, "从这里朗读到书末"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020004, "停止朗读"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020005, "打开阅读工具栏"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020006, "收起工具栏"));
             }
 
             @Override
             public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                if (action == 0x01000003) {
+                if (action == 0x00020003) {
                     ui.post(() -> {
                         if (speaking) stopSpeak();
                         startSpeak(flowActive() ? currentPageSentenceStart() : 0, true);
                     });
                     return true;
                 }
-                if (action == 0x01000004) {
+                if (action == 0x00020004) {
                     ui.post(ReaderActivity.this::stopSpeak);
                     return true;
                 }
-                if (action == 0x01000005) {
+                if (action == 0x00020005) {
                     ui.post(() -> setBarVisible(true));
                     return true;
                 }
-                if (action == 0x01000006) {
+                if (action == 0x00020006) {
                     ui.post(() -> setBarVisible(false));
                     return true;
                 }
-                if (action == 0x01000002 || action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                if (action == 0x00020002 || action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
                     ui.post(ReaderActivity.this::nextPage);
                     return true;
                 }
-                if (action == 0x01000001 || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                if (action == 0x00020001 || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
                     ui.post(ReaderActivity.this::prevPage);
                     return true;
                 }
@@ -1483,11 +2854,11 @@ public class ReaderActivity extends Activity {
     public boolean dispatchKeyEvent(KeyEvent event) {
         if (style.volumeTurn && event.getAction() == KeyEvent.ACTION_DOWN) {
             if (event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_DOWN) {
-                nextPage();
+                volumeNav(1);
                 return true;
             }
             if (event.getKeyCode() == KeyEvent.KEYCODE_VOLUME_UP) {
-                prevPage();
+                volumeNav(-1);
                 return true;
             }
         }
@@ -1510,7 +2881,7 @@ public class ReaderActivity extends Activity {
             titles.add(book.chapterTitle(ci) + "　（第 " + (pg + 1) + " 页）" + mark);
         }
         if (titles.isEmpty()) {
-            announce("这本书没有目录信息");
+            announce("本书没有目录");
             return;
         }
         ListView lv = new ListView(this);
@@ -1525,6 +2896,351 @@ public class ReaderActivity extends Activity {
             dialog.dismiss();
             goPage(pages.get(position));
             announce(book.chapterTitle(position));
+        });
+        dialog.show();
+    }
+
+    /** 标记或取消标记某一段；读屏用户从段落的操作菜单进来，触屏用户长按段落进来 */
+    private void toggleMark(int para) {
+        if (book == null || engine == null || sourceUri == null) return;
+        String text = "";
+        try {
+            Book.Block b = engine.para(para);
+            if (b != null && !b.isImage() && b.text != null) text = b.text.trim();
+        } catch (Throwable ignore) {
+        }
+        String chapter = "";
+        try {
+            LayoutEngine.Page p = engine.pages().get(pageIndex);
+            if (p != null && p.chapterTitle != null) chapter = p.chapterTitle;
+        } catch (Throwable ignore) {
+        }
+        boolean now = notesStore.toggleMark(sourceUri.toString(), para, pageIndex, chapter, text);
+        renderPage(true);
+        announce(now ? "已标记此段" : "已取消标记");
+    }
+
+    /** 长按段落弹出的菜单，与读屏的操作菜单是同一组功能 */
+    private void showParaMenu(final int para) {
+        if (book == null || engine == null || sourceUri == null) return;
+        NotesStore.Item it = notesStore.find(sourceUri.toString(), para);
+        final boolean marked = it != null && it.mark;
+        final boolean hasNote = it != null && it.note != null && !it.note.trim().isEmpty();
+        java.util.List<String> ops = new java.util.ArrayList<>();
+        if (hasNote) {
+            ops.add("编辑笔记");
+            ops.add("删除笔记与标记");
+        } else {
+            ops.add("添加笔记");
+        }
+        ops.add(marked ? "取消标记" : "标记此段");
+        if (selStartPara < 0) {
+            ops.add("设为本段选择起点");
+        } else if (para >= selStartPara) {
+            ops.add("设为本段选择终点");
+            ops.add("取消已记录的起点");
+        }
+        ops.add("查看全部笔记");
+        final String[] items = ops.toArray(new String[0]);
+        new AlertDialog.Builder(this)
+                .setTitle("此段操作")
+                .setItems(items, (d, which) -> {
+                    String sel = items[which];
+                    if (sel.startsWith("标记此段") || sel.equals("取消标记")) {
+                        toggleMark(para);
+                    } else if (sel.startsWith("添加笔记") || sel.equals("编辑笔记")) {
+                        addNoteDialog(para);
+                    } else if (sel.startsWith("设为本段选择起点")) {
+                        pickSentence(para, true);
+                    } else if (sel.startsWith("设为本段选择终点")) {
+                        pickSentence(para, false);
+                    } else if (sel.startsWith("取消已记录的起点")) {
+                        clearSelection();
+                    } else if (sel.equals("删除笔记与标记")) {
+                        notesStore.remove(sourceUri.toString(), para);
+                        renderPage(true);
+                        announce("已删除笔记与标记");
+                    } else {
+                        showNotes();
+                    }
+                }).show();
+    }
+
+    /** 写笔记：输入框可直接由读屏输入，保存后这一段同时保留标记 */
+    private void addNoteDialog(final int para) {
+        if (book == null || engine == null || sourceUri == null) return;
+        NotesStore.Item old = notesStore.find(sourceUri.toString(), para);
+        EditText input = new EditText(this);
+        input.setHint("输入笔记内容");
+        input.setContentDescription("笔记本内容输入框");
+        input.setMinLines(3);
+        input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        if (old != null && old.note != null) {
+            input.setText(old.note);
+            input.setSelection(input.getText().length());
+        }
+        new AlertDialog.Builder(this)
+                .setTitle("此段笔记")
+                .setView(input)
+                .setPositiveButton("保存", (d, w) -> {
+                    String note = input.getText().toString().trim();
+                    String text = "";
+                    String chapter = "";
+                    try {
+                        Book.Block b = engine.para(para);
+                        if (b != null && !b.isImage() && b.text != null) text = b.text.trim();
+                        LayoutEngine.Page p = engine.pages().get(pageIndex);
+                        if (p != null && p.chapterTitle != null) chapter = p.chapterTitle;
+                    } catch (Throwable ignore) {
+                    }
+                    notesStore.putNote(sourceUri.toString(), para, pageIndex, chapter, text, note);
+                    renderPage(true);
+                    announce(note.isEmpty() ? "笔记已清空" : "笔记已保存");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    // ---------------------------------------------------------------- 选区笔记
+
+    private int pageOfPara(int para) {
+        try {
+            return engine.pageOfPara(para);
+        } catch (Throwable e) {
+            return pageIndex;
+        }
+    }
+
+    private String chapterOfPage(int p) {
+        try {
+            LayoutEngine.Page pg = engine.pages().get(Math.max(0, Math.min(p, engine.pages().size() - 1)));
+            if (pg != null && pg.chapterTitle != null) return pg.chapterTitle;
+        } catch (Throwable ignore) {
+        }
+        return "";
+    }
+
+    private String paraText(int para) {
+        try {
+            Book.Block b = engine.para(para);
+            if (b != null && !b.isImage() && b.text != null) return b.text;
+        } catch (Throwable ignore) {
+        }
+        return "";
+    }
+
+    /** 先选起点，再去别处选终点；两处都按句选，因此终点可以停在某段的句中 */
+    private void pickSentence(final int para, final boolean asStart) {
+        if (book == null || engine == null || sourceUri == null) return;
+        if (!asStart && selStartPara < 0) {
+            announce("请先选择起点");
+            return;
+        }
+        final String text = paraText(para);
+        if (text.trim().isEmpty()) {
+            announce("此段没有可选文字");
+            return;
+        }
+        final java.util.List<int[]> spans = TextUtil.sentenceSpans(text);
+        final java.util.List<String> items = new ArrayList<>();
+        items.add("整段（共 " + spans.size() + " 句）");
+        for (int k = 0; k < spans.size(); k++) {
+            String s = text.substring(spans.get(k)[0], spans.get(k)[1]).replace('\n', ' ');
+            if (s.length() > 24) s = s.substring(0, 24) + "…";
+            items.add("第 " + (k + 1) + " 句：" + s);
+        }
+        final int page = pageOfPara(para);
+        final String title = (asStart ? "选择起点" : "选择终点")
+                + " · 第 " + (page + 1) + " 页 · 共 " + spans.size() + " 句";
+        new AlertDialog.Builder(this)
+                .setTitle(title)
+                .setItems(items.toArray(new String[0]), (d, which) -> {
+                    int from = which == 0 ? 0 : spans.get(which - 1)[0];
+                    int to = which == 0 ? text.length() : spans.get(which - 1)[1];
+                    if (asStart) {
+                        selStartPara = para;
+                        selStartChar = from;
+                        selStartPage = page;
+                        selAnnounced = true;
+                        saveSelection();
+                        announce("起点已记录，第 " + (page + 1) + " 页"
+                                + (which == 0 ? "整段" : "第 " + which + " 句"));
+                    } else {
+                        if (para < selStartPara) {
+                            announce("终点位于起点之前，请重新选择终点");
+                            return;
+                        }
+                        if (para == selStartPara && to <= selStartChar) {
+                            announce("终点位于起点之前，请重新选择终点");
+                            return;
+                        }
+                        showRangeNoteDialog(para, to);
+                    }
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void clearSelection() {
+        selStartPara = -1;
+        selStartChar = 0;
+        saveSelection();
+        announce("已取消已记录的起点");
+        renderPage(true);
+    }
+
+    private int[] rangeInfo(int endPara, int endChar) {
+        int paras = 0;
+        int sents = 0;
+        for (int i = selStartPara; i <= endPara; i++) {
+            String text = paraText(i);
+            if (text.trim().isEmpty()) continue;
+            paras++;
+            for (int[] sp : TextUtil.sentenceSpans(text)) {
+                if (i == selStartPara && sp[1] <= selStartChar) continue;
+                if (i == endPara && sp[0] >= endChar) continue;
+                sents++;
+            }
+        }
+        return new int[]{paras, sents};
+    }
+
+    private String rangeQuote(int endPara, int endChar) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = selStartPara; i <= endPara && sb.length() < 80; i++) {
+            String text = paraText(i);
+            if (text.isEmpty()) continue;
+            int a = i == selStartPara ? Math.min(selStartChar, text.length()) : 0;
+            int z = i == endPara ? Math.min(endChar, text.length()) : text.length();
+            if (z <= a) continue;
+            if (sb.length() > 0) sb.append(' ');
+            sb.append(text, a, z);
+        }
+        return sb.toString().replace('\n', ' ').trim();
+    }
+
+    /** 终点确定后先报范围与句数，再让用户决定写笔记还是只做标记 */
+    private void showRangeNoteDialog(final int endPara, final int endChar) {
+        if (engine == null || sourceUri == null) return;
+        int[] info = rangeInfo(endPara, endChar);
+        final String summary = "已选第 " + (selStartPage + 1) + " 页至第 "
+                + (pageOfPara(endPara) + 1) + " 页，共 " + info[0] + " 段 " + info[1] + " 句";
+        EditText input = new EditText(this);
+        input.setHint("输入笔记内容，可留空仅做标记");
+        input.setContentDescription("选区笔记内容输入框");
+        input.setMinLines(3);
+        input.setGravity(android.view.Gravity.TOP | android.view.Gravity.START);
+        new AlertDialog.Builder(this)
+                .setTitle("选区笔记")
+                .setMessage(summary)
+                .setView(input)
+                .setPositiveButton("保存", (d, w) -> {
+                    String note = input.getText().toString().trim();
+                    notesStore.putRange(sourceUri.toString(), selStartPara, selStartChar, endPara, endChar,
+                            selStartPage, chapterOfPage(selStartPage), rangeQuote(endPara, endChar), note);
+                    selStartPara = -1;
+                    selStartChar = 0;
+                    saveSelection();
+                    renderPage(true);
+                    announce("已保存，覆盖 " + info[0] + " 段 " + info[1] + " 句");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private android.content.SharedPreferences selPrefs() {
+        return getSharedPreferences("reader_sel", MODE_PRIVATE);
+    }
+
+    /** 起点记在本地，退出阅读页或应用后仍可继续选终点 */
+    private void saveSelection() {
+        try {
+            String key = "s:" + sourceUri;
+            if (selStartPara < 0) selPrefs().edit().remove(key).apply();
+            else selPrefs().edit().putString(key, selStartPara + ":" + selStartChar + ":" + selStartPage).apply();
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private void loadSelection() {
+        try {
+            if (sourceUri == null) return;
+            String v = selPrefs().getString("s:" + sourceUri, "");
+            if (v == null || v.isEmpty()) return;
+            String[] f = v.split(":");
+            if (f.length < 3) return;
+            int p = Integer.parseInt(f[0]);
+            int c = Integer.parseInt(f[1]);
+            int pg = Integer.parseInt(f[2]);
+            if (engine != null && p >= 0 && p < engine.paraCount()) {
+                selStartPara = p;
+                selStartChar = c;
+                selStartPage = pg;
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
+    /** 全部笔记：一条一个焦点，点击跳到所在页 */
+    private void showNotes() {
+        if (book == null || engine == null || sourceUri == null) return;
+        final List<NotesStore.Item> items = notesStore.list(sourceUri.toString());
+        final List<String> lines = new ArrayList<>();
+        for (NotesStore.Item it : items) {
+            String head;
+            if (it.isRange()) {
+                head = "第 " + (it.page + 1) + " 至 " + (pageOfPara(it.endPara) + 1) + " 页"
+                        + (it.chapter == null || it.chapter.isEmpty() ? "" : "  " + it.chapter)
+                        + "  选区";
+            } else {
+                head = "第 " + (it.page + 1) + " 页"
+                        + (it.chapter == null || it.chapter.isEmpty() ? "" : "  " + it.chapter)
+                        + (it.mark ? "  已标记" : "");
+            }
+            String body = it.note == null ? "" : it.note.trim();
+            if (body.isEmpty()) body = "（仅标记，无笔记）";
+            lines.add(head + "\n" + (it.text == null || it.text.isEmpty() ? "" : "「" + it.text + "」\n")
+                    + body);
+        }
+        ListView lv = new ListView(this);
+        lv.setLayoutParams(new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(360)));
+        lv.setAdapter(new ArrayAdapter<String>(this, android.R.layout.simple_list_item_1, lines) {
+            @Override
+            public View getView(final int position, View convertView, ViewGroup parent) {
+                View v = super.getView(position, convertView, parent);
+                A11y.attach(v, null, A11y.act(A11y.VIEW_NOTES, "删除这条笔记", () -> {
+                    NotesStore.Item del = items.get(position);
+                    notesStore.removeItem(sourceUri.toString(), del.para, del.endPara, del.startChar);
+                    announce("已删除这条笔记");
+                    renderPage(true);
+                }));
+                return v;
+            }
+        });
+        AlertDialog dialog = new AlertDialog.Builder(this)
+                .setTitle(items.isEmpty() ? "暂无笔记" : "笔记，共 " + items.size() + " 条")
+                .setView(lv)
+                .setNegativeButton("关闭", null)
+                .create();
+        lv.setOnItemClickListener((parent, view, position, id) -> {
+            dialog.dismiss();
+            goPage(items.get(position).page);
+            announce("已跳转到笔记所在页");
+        });
+        lv.setOnItemLongClickListener((parent, view, position, id) -> {
+            dialog.dismiss();
+            new AlertDialog.Builder(this)
+                    .setTitle("删除这条笔记")
+                    .setMessage("只删除这份笔记与标记，书里的内容不变")
+                    .setPositiveButton("删除", (d2, w2) -> {
+                        NotesStore.Item del = items.get(position);
+                        notesStore.removeItem(sourceUri.toString(), del.para, del.endPara, del.startChar);
+                        announce("已删除这条笔记");
+                        renderPage(true);
+                    })
+                    .setNegativeButton("取消", null)
+                    .show();
+            return true;
         });
         dialog.show();
     }
@@ -1551,7 +3267,7 @@ public class ReaderActivity extends Activity {
             }
         });
         AlertDialog.Builder builder = new AlertDialog.Builder(this)
-                .setTitle(marks.isEmpty() ? "还没有书签" : "书签，共 " + marks.size() + " 条")
+                .setTitle(marks.isEmpty() ? "暂无书签" : "书签，共 " + marks.size() + " 条")
                 .setView(lv)
                 .setNegativeButton("关闭", null)
                 .setNeutralButton("批量删除", (d, w) -> bulkDeleteBookmarks(marks))
@@ -1560,7 +3276,7 @@ public class ReaderActivity extends Activity {
         lv.setOnItemClickListener((parent, view, position, id) -> {
             dialog.dismiss();
             goPage(marks.get(position).page);
-            announce("已跳到书签");
+            announce("已跳转到书签位置");
         });
         lv.setOnItemLongClickListener((parent, view, position, id) -> {
             dialog.dismiss();
@@ -1581,7 +3297,7 @@ public class ReaderActivity extends Activity {
     /** 书签批量删除：勾选要删的，一次删掉 */
     private void bulkDeleteBookmarks(final List<RecentStore.Bookmark> marks) {
         if (marks.isEmpty()) {
-            announce("还没有书签");
+            announce("暂无书签");
             return;
         }
         final String[] labels = new String[marks.size()];
@@ -1602,7 +3318,7 @@ public class ReaderActivity extends Activity {
                             n++;
                         }
                     }
-                    announce(n == 0 ? "没有勾选任何书签" : "已删除 " + n + " 条书签");
+                    announce(n == 0 ? "未选择书签" : "已删除 " + n + " 条书签");
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -1621,7 +3337,7 @@ public class ReaderActivity extends Activity {
         }
         boolean added = recent.addBookmark(sourceUri.toString(), page.startPara, pageIndex,
                 page.chapterTitle, snippet);
-        announce(added ? "已添加书签" : "这一页已经有书签了");
+        announce(added ? "已添加书签" : "本页已添加书签");
     }
 
     private void showSearch() {
@@ -1639,27 +3355,34 @@ public class ReaderActivity extends Activity {
 
     private void doSearch(String keyword) {
         if (keyword == null || keyword.trim().isEmpty()) {
-            announce("请输入要搜索的文字");
+            announce("请输入搜索内容");
             return;
         }
         final String kw = keyword.trim();
         final List<String> hits = new ArrayList<>();
         final List<Integer> hitPages = new ArrayList<>();
         int count = 0;
-        for (int i = 0; i < engine.paraCount() && count < 200; i++) {
+        for (int i = 0; i < engine.paraCount(); i++) {
             Book.Block b = engine.para(i);
-            if (b.isImage() || b.text == null) continue;
+            if (b == null || b.isImage() || b.text == null) continue;
             int idx = b.text.indexOf(kw);
-            if (idx < 0) continue;
-            int from = Math.max(0, idx - 12);
-            int to = Math.min(b.text.length(), idx + kw.length() + 12);
-            String ctx = (from > 0 ? "…" : "") + b.text.substring(from, to) + (to < b.text.length() ? "…" : "");
-            hits.add("第 " + (engine.pageOfPara(i) + 1) + " 页　" + ctx);
-            hitPages.add(engine.pageOfPara(i));
-            count++;
+            int inPara = 0;
+            while (idx >= 0 && inPara < 3) {
+                int from = Math.max(0, idx - 12);
+                int to = Math.min(b.text.length(), idx + kw.length() + 12);
+                String ctx = (from > 0 ? "…" : "") + b.text.substring(from, to)
+                        + (to < b.text.length() ? "…" : "");
+                hits.add("第 " + (engine.pageOfPara(i) + 1) + " 页　" + ctx);
+                hitPages.add(engine.pageOfPara(i));
+                count++;
+                inPara++;
+                if (count >= 500) break;
+                idx = b.text.indexOf(kw, idx + kw.length());
+            }
+            if (count >= 500) break;
         }
         if (hits.isEmpty()) {
-            announce("没有找到「" + kw + "」");
+            announce("未找到「" + kw + "」");
             return;
         }
         final List<String> list = hits;
@@ -1676,45 +3399,456 @@ public class ReaderActivity extends Activity {
             goPage(hitPages.get(position));
         });
         dialog.show();
-        announce("找到 " + list.size() + " 处，点一条可以跳过去");
+        announce("找到 " + list.size() + " 处，点选可跳转");
     }
 
     // ---------------------------------------------------------------- 朗读
 
-    private void startSpeak(int sentenceIndex, boolean cont) {
+    private void startBgSpeakIfNeeded() {
+        if (book == null) return;
+        SpeakService.start(this, book.title, statusText(),
+                prevLabel(), nextLabel(), speaking);
+    }
+
+    private String prevLabel() {
+        return "上一" + (speakParaMode ? "段" : "句");
+    }
+
+    private String nextLabel() {
+        return "下一" + (speakParaMode ? "段" : "句");
+    }
+
+    /** 通知栏与锁屏上的副标题 */
+    private String statusText() {
+        String chapter = "";
+        try {
+            chapter = engine == null ? "" : engine.pages().get(pageIndex).chapterTitle;
+        } catch (Throwable ignore) {
+        }
+        String mode = speakParaMode ? "按段朗读" : "按句朗读";
+        if (chapter != null && !chapter.isEmpty()) return chapter + " · " + mode;
+        return mode;
+    }
+
+    /** 通知与媒体按键随朗读状态刷新 */
+    private void refreshSpeakNotification() {
+        if (book == null || !speakSession) return;
+        try {
+            SpeakService.refresh(this, book.title, statusText(),
+                    prevLabel(), nextLabel(), speaking);
+        } catch (Throwable ignore) {
+        }
+    }
+
+    private boolean startSpeak(int sentenceIndex, boolean cont) {
+        if (pagePending(pageIndex)) {
+            speaking = false;
+            continuous = false;
+            paraChain = false;
+            announce("本页尚未识别完成，已暂停朗读；可先阅读其他已识别页面");
+            updateSpeakButton();
+            return false;
+        }
+        if (speakParaMode && engine != null) {
+            if (!tts.isReady()) {
+                announce("语音引擎正在初始化，完成后自动开始");
+                return false;
+            }
+            int from = currentPara();
+            speakParagraphAt(from, 1, cont);
+            return false;
+        }
         if (sentences == null || sentences.isEmpty()) {
             if (cont && engine != null && pageIndex < engine.pages().size() - 1) {
                 pageIndex++;
                 renderPage(true);
                 startSpeak(0, true);
-                return;
+                return false;
             }
-            announce("这一页没有可以朗读的文字");
-            return;
+            announce("本页没有可朗读的文字");
+            return false;
         }
         if (!tts.isReady()) {
             pendingSpeak = sentenceIndex;
             pendingContinuous = cont;
-            announce("语音引擎正在准备，准备好会自动开始");
-            return;
+            announce("语音引擎正在初始化，完成后自动开始");
+            return false;
         }
         continuous = cont;
         speaking = true;
+        speakSession = true;
+        updateSpeakButton();
+        startBgSpeakIfNeeded();
+        tts.setSpeed(style.ttsSpeed);
+        lastSpokenIdx = Math.max(0, sentenceIndex);
+        navStarted = true;
+        tts.speak(sentences, Math.max(0, sentenceIndex), style.ttsSpeed);
+        return false;
+    }
+
+    /** 朗读中跳到上一句或下一句，从那一句继续念下去 */
+    private void speakRelativeSentence(int step) {
+        if (sentences == null || sentences.isEmpty()) return;
+        int idx = tts.currentIndex();
+        if (idx < 0) idx = 0;
+        int target = idx + step;
+        if (target < 0) target = 0;
+        if (target >= sentences.size()) {
+            announce("已经是本页最后一句");
+            return;
+        }
+        startSpeak(target, true);
+    }
+
+    /**
+     * 音量键朗读导航：朗读中往下念一段或一句；暂停状态下只念一个单位就停下。
+     * 单位取当前导航模式，按段朗读时按段，按句朗读时按句。
+     */
+    private void volumeNav(int dir) {
+        if (engine == null) return;
+        if (speaking) {
+            ensureNavCursor();
+            speakNav(dir);
+            return;
+        }
+        speakSession = true;
+        ensureNavCursor();
+        navStarted = true;
+        if (speakParaMode) {
+            navParaStep(dir);
+        } else {
+            navSentenceStep(dir);
+        }
+    }
+
+    /** 朗读导航：按段跳段首，按句跳相邻句 */
+    private void speakNav(int dir) {
+        if (!speakSession) return;
+        ensureNavCursor();
+        if (speakParaMode) {
+            navParaStep(dir);
+        } else {
+            navSentenceStep(dir);
+        }
+    }
+
+    /** 朗读游标：所在段落与段内句号，单步导航靠它跨页前进 */
+    private int navPara = -1;
+    private int navSent = 0;
+
+    private void ensureNavCursor() {
+        if (navPara >= 0 && navPara < (engine == null ? 0 : engine.paraCount())) return;
+        if (engine == null) return;
+        navPara = currentPara();
+        navSent = 0;
+        // 已在朗读或刚读过一句时，按最近念过的句子定位
+        int idx = speaking ? tts.currentIndex() : lastSpokenIdx;
+        if (idx >= 0 && sentences != null && idx < sentences.size()) {
+            String spoken = sentences.get(idx);
+            for (int p = navPara; p < engine.paraCount(); p++) {
+                if (pageIndexOfPara(p) != pageIndex) break;
+                java.util.List<String> ps = sentencesOfPara(p);
+                for (int i = 0; i < ps.size(); i++) {
+                    if (ps.get(i).trim().equals(spoken.trim())) {
+                        navPara = p;
+                        navSent = i;
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    private java.util.List<String> sentencesOfPara(int para) {
+        java.util.List<String> out = new java.util.ArrayList<>();
+        if (engine == null || para < 0 || para >= engine.paraCount()) return out;
+        Book.Block b = engine.para(para);
+        if (b == null || b.isImage() || b.text == null) return out;
+        for (String t : TextUtil.splitSentences(b.text)) {
+            if (t != null && !t.trim().isEmpty()) out.add(t.trim());
+        }
+        return out;
+    }
+
+    /** 找到段落后，切到该段所在页并按段的第几句开始念一句 */
+    private void speakSentenceAt(int para, int sentIdx) {
+        int page = pageIndexOfPara(para);
+        if (page < 0) return;
+        if (page != pageIndex) {
+            tts.stop();
+            speaking = false;
+            pageIndex = page;
+            renderPage(false);
+        }
+        java.util.List<String> ps = sentencesOfPara(para);
+        if (ps.isEmpty()) return;
+        int si = Math.max(0, Math.min(sentIdx, ps.size() - 1));
+        String want = ps.get(si);
+        navPara = para;
+        navSent = si;
+        navStarted = true;
+        // 直接把这句原文交给语音引擎，不再靠页内句表反查，避免重复句导致定位偏移
+        continuous = false;
+        paraChain = false;
+        speaking = true;
+        speakSession = true;
+        updateSpeakButton();
+        startBgSpeakIfNeeded();
+        tts.setSpeed(style.ttsSpeed);
+        tts.speakSingle(java.util.Collections.singletonList(want), 0, style.ttsSpeed);
+    }
+
+    private boolean navStarted = false;
+
+    private void navSentenceStep(int dir) {
+        if (engine == null || navPara < 0) return;
+        if (!navStarted) {
+            // 尚未朗读过：先念本页第一句，避免跳句
+            navStarted = true;
+            java.util.List<String> ps0 = sentencesOfPara(navPara);
+            if (!ps0.isEmpty()) {
+                speakSentenceAt(navPara, 0);
+                return;
+            }
+        }
+        java.util.List<String> ps = sentencesOfPara(navPara);
+        int next = navSent + dir;
+        if (next >= 0 && next < ps.size()) {
+            speakSentenceAt(navPara, next);
+            return;
+        }
+        int p = navPara;
+        while (true) {
+            p += dir;
+            if (p < 0 || p >= engine.paraCount()) {
+                announce(dir > 0 ? "已到全书最后一句" : "已到全书第一句");
+                return;
+            }
+            java.util.List<String> np = sentencesOfPara(p);
+            if (!np.isEmpty()) {
+                speakSentenceAt(p, dir > 0 ? 0 : np.size() - 1);
+                return;
+            }
+        }
+    }
+
+    private void navParaStep(int dir) {
+        if (engine == null || navPara < 0) return;
+        if (!navStarted) {
+            navStarted = true;
+            speakParagraphAt(navPara, 1, false);
+            return;
+        }
+        int from = dir > 0
+                ? (paraCursorEnd >= 0 && paraCursorEnd >= navPara ? paraCursorEnd + 1 : groupEnd(navPara) + 1)
+                : navPara;
+        speakParagraphAt(from, dir, false);
+    }
+
+    private boolean paraChain = false;
+    private int paraCursor = -1;
+    private int paraCursorEnd = -1;
+
+    /**
+     * 按段朗读：以"段"为朗读单位，整段原文一次交给语音引擎，读完由 onSpeakFinished 接下一段。
+     * 有些书一行就是一句，段落被切得很碎，这时把同一章内相邻的短块并成一段，保证段落单位明显大于句子。
+     */
+    private void speakParagraphAt(int from, int dir, boolean cont) {
+        if (engine == null) return;
+        if (!tts.isReady()) {
+            announce("语音引擎正在初始化，完成后自动开始");
+            return;
+        }
+        int total = engine.paraCount();
+        if (dir == 0) dir = 1;
+        int p;
+        if (dir < 0) {
+            p = previousGroupStart(Math.max(0, Math.min(total - 1, from)));
+        } else {
+            p = Math.max(0, Math.min(total - 1, from));
+        }
+        while (p >= 0 && p < total && !readablePara(p)) p += dir;
+        if (p < 0 || p >= total) {
+            continuous = false;
+            paraChain = false;
+            announce(dir >= 0 ? "已到全书最后一段" : "已到全书第一段");
+            return;
+        }
+        int end = groupEnd(p);
+        String text = groupText(p, end);
+        if (text.isEmpty()) {
+            continuous = false;
+            paraChain = false;
+            announce(dir >= 0 ? "已到全书最后一段" : "已到全书第一段");
+            return;
+        }
+        int page = pageIndexOfPara(p);
+        if (page < 0) return;
+        if (pagePending(page)) {
+            continuous = false;
+            paraChain = false;
+            speaking = false;
+            announce("该页尚未识别完成，已暂停朗读；可先阅读其他已识别页面");
+            updateSpeakButton();
+            return;
+        }
+        if (page != pageIndex) {
+            tts.stop();
+            pageIndex = page;
+            renderPage(false);
+        }
+        paraCursor = p;
+        paraCursorEnd = end;
+        navPara = p;
+        navSent = 0;
+        navStarted = true;
+        continuous = cont;
+        paraChain = cont;
+        speaking = true;
+        speakSession = true;
+        updateSpeakButton();
+        startBgSpeakIfNeeded();
+        tts.setSpeed(style.ttsSpeed);
+        tts.speakSingle(java.util.Collections.singletonList(text), 0, style.ttsSpeed);
+    }
+
+    private boolean readablePara(int p) {
+        Book.Block b = engine.para(p);
+        return b != null && !b.isImage() && b.text != null && !b.text.trim().isEmpty()
+                && pageIndexOfPara(p) >= 0;
+    }
+
+    /** 章标题单独成段，其余短块可并段 */
+    private boolean isTitleBlock(int p) {
+        Book.Block b = engine.para(p);
+        if (b == null || b.text == null) return false;
+        String t = b.text.trim();
+        return t.startsWith("【") && t.endsWith("】");
+    }
+
+    /** 从 start 起能并进同一段的最远块号 */
+    private int groupEnd(int start) {
+        if (!readablePara(start)) return start;
+        Book.Block first = engine.para(start);
+        int end = start;
+        int len = first.text.trim().length();
+        while (len < 240 && end + 1 < engine.paraCount()) {
+            int next = end + 1;
+            if (!readablePara(next)) break;
+            Book.Block nb = engine.para(next);
+            if (nb.chapterIndex != first.chapterIndex) break;
+            if (isTitleBlock(next)) break;
+            String t = nb.text.trim();
+            if (t.length() > 120) break;
+            if (len + t.length() > 400) break;
+            end = next;
+            len += t.length();
+        }
+        return end;
+    }
+
+    private String groupText(int start, int end) {
+        StringBuilder sb = new StringBuilder();
+        for (int p = start; p <= end; p++) {
+            Book.Block b = engine.para(p);
+            if (b == null || b.isImage() || b.text == null) continue;
+            String t = b.text.trim();
+            if (t.isEmpty()) continue;
+            if (sb.length() > 0) sb.append('　');
+            sb.append(t);
+        }
+        return sb.toString();
+    }
+
+    /** 当前段之前的那一段的起始块号 */
+    private int previousGroupStart(int cur) {
+        for (int s = cur - 1; s >= 0; s--) {
+            if (groupEnd(s) >= cur - 1) return s;
+        }
+        return 0;
+    }
+
+    private void speakOneSentence(int index) {
+        continuous = false;
+        speaking = true;
+        speakSession = true;
+        lastSpokenIdx = index;
         updateSpeakButton();
         tts.setSpeed(style.ttsSpeed);
-        tts.speak(sentences, Math.max(0, sentenceIndex), style.ttsSpeed);
+        tts.speakSingle(sentences, index, style.ttsSpeed);
+    }
+
+    private void closeSpeakBar() {
+        speakSession = false;
+        continuous = false;
+        paraChain = false;
+        speaking = false;
+        tts.stop();
+        updateSpeakButton();
+        announce("朗读栏已关闭");
+    }
+
+    /** 这一页是否仍处于待识别状态。
+     *  判定必须以书里这一章的 pendingOcr 为准，不能看排版里的文字：
+     *  识别是在后台完成的，当前版式可能还没重建，里面仍是“正在排队识别”的旧文字，
+     *  按文字判定会把已经识别好的页也当成待识别，自动翻页就会被误拦。 */
+    private boolean pagePending(int page) {
+        if (engine == null || book == null) return false;
+        try {
+            int ci = chapterIndexOfPage(page);
+            if (ci < 0) return false;
+            Chapter c = book.pdfPages.get(ci + 1);
+            if (c == null) return false;
+            return c.pendingOcr;
+        } catch (Throwable ignore) {
+        }
+        return false;
+    }
+
+    /** 段落所属页码 */
+    private int pageIndexOfPara(int para) {        java.util.List<LayoutEngine.Page> pages = engine.pages();
+        for (int i = 0; i < pages.size(); i++) {
+            LayoutEngine.Page pg = pages.get(i);
+            if (para >= pg.startPara && para <= pg.endPara) return i;
+        }
+        return -1;
+    }
+
+    /** 段落首句在当前朗读句表中的位置 */
+    private int sentenceIndexOfPara(int para) {
+        if (engine == null || sentences == null || sentences.isEmpty()) return 0;
+        Book.Block b = engine.para(para);
+        if (b == null || b.text == null) return 0;
+        java.util.List<String> parts = TextUtil.splitSentences(b.text);
+        if (parts.isEmpty()) return 0;
+        String head = parts.get(0).trim();
+        for (int i = 0; i < sentences.size(); i++) {
+            String cur = sentences.get(i).trim();
+            if (cur.startsWith(head) || head.startsWith(cur)) return i;
+        }
+        return 0;
     }
 
     private void stopSpeak() {
         continuous = false;
+        paraChain = false;
         speaking = false;
         pendingSpeak = -1;
         tts.stop();
+        setReaderA11yMuted(false);
         updateSpeakButton();
+        // 暂停不撤掉媒体通知，锁屏上仍可继续朗读或切上一句、下一句、上一段、下一段
+        refreshSpeakNotification();
     }
 
     private void onSpeakFinished() {
+        if (paraChain && continuous && engine != null) {
+            speakParagraphAt(paraCursorEnd + 1, 1, true);
+            return;
+        }
         speaking = false;
+        SpeakService.stop(this);
+        setReaderA11yMuted(false);
         updateSpeakButton();
         if (ocrDirty) {
             ocrDirty = false;
@@ -1724,6 +3858,7 @@ public class ReaderActivity extends Activity {
             if (!continuous) return;
             if (flowEndPage < engine.pages().size() - 1) {
                 int from = sentences.size();
+                suppressFocusOnce = true;
                 appendFlowBatch();
                 if (from < sentences.size()) {
                     startSpeak(from, true);
@@ -1732,20 +3867,30 @@ public class ReaderActivity extends Activity {
                 }
             } else {
                 continuous = false;
-                announce("这本书已经读到结尾了");
+                announce("已到全书末尾");
             }
             return;
         }
         if (continuous && engine != null && pageIndex < engine.pages().size() - 1) {
+            // 语音引擎自己念下一页时，不要再把读屏焦点交给新页第一段：
+            // 否则读屏会把第二页第一行再念一遍，与语音朗读重叠。
+            suppressFocusOnce = true;
             pageIndex++;
             renderPage(true);
+            if (pagePending(pageIndex)) {
+                continuous = false;
+                speaking = false;
+                updateSpeakButton();
+                announce("下一页尚未识别完成，已暂停朗读");
+                return;
+            }
             startSpeak(0, true);
         } else {
             boolean was = continuous;
             continuous = false;
             speaking = false;
             updateSpeakButton();
-            if (was) announce("这本书已经读到结尾了");
+            if (was) announce("已到全书末尾");
         }
     }
 
@@ -1776,6 +3921,10 @@ public class ReaderActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        maybeShowEpubResult();
+        if (book != null && book.needsOcr && !ocrStarted) {
+            startOcrWorker();
+        }
         if (style.keepScreenOn) {
             readerRoot.setKeepScreenOn(true);
             getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -1788,16 +3937,38 @@ public class ReaderActivity extends Activity {
     protected void onPause() {
         super.onPause();
         savePosition(true);
+        // 锁屏只是屏幕熄灭，不等于离开本书：此时按设置里的“离开本书停止识别”去取消，
+        // 会造成一锁屏识别就断、重新打开又从 0 页报进度。只有真正切到别的应用才按设置停。
+        boolean screenOff = true;
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            screenOff = pm != null && !pm.isInteractive();
+        } catch (Throwable ignore) {
+        }
+        if (ocrStarted && screenOff) {
+            OcrService.start(this, (book == null || book.title.isEmpty() ? "PDF" : book.title) + " · 文字识别中");
+        } else if (ocrStarted && !prefs.style().bgOcr) {
+            ocrCancel = true;
+            ocrStarted = false;
+            OCR_ACTIVE = false;
+            OcrService.stop(this);
+        }
         if (speaking) {
-            continuous = false;
-            speaking = false;
-            tts.stop();
+            if (prefs.style().bgSpeak) {
+                startBgSpeakIfNeeded();
+            } else {
+                continuous = false;
+                speaking = false;
+                SpeakService.stop(this);
+                tts.stop();
+            }
         }
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        SpeakService.stop(this);
         if (tts != null) tts.shutdown();
         if (imageStore != null) imageStore.clearMemory();
     }

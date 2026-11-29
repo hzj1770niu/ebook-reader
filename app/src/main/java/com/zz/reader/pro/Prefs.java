@@ -25,16 +25,37 @@ public class Prefs {
         ctx = c;
         // 3.1 起主线改成连续滚动：升级时强制切一次，页末哨兵默认关（它只在分页模式里用）
         if (!sp0(c).getBoolean("flow_forced", false)) {
-            sp0(c).edit().putBoolean("continuous", true)
-                    .putBoolean("auto_turn_focus", false)
+            // 连续滚动默认关闭，正常翻页不受影响；用户自行开启过的保持一致
+            sp0(c).edit()
+                    .putBoolean("auto_turn_focus", true)
                     .putBoolean("flow_forced", true).apply();
         }
-        // 3.8：主线回到"一屏一屏整页翻"，老用户也切一次（读屏连读需要时可在设置里手动打开连续滚动）
+        // 10.54：此前升级逻辑把页末自动翻页写过关闭，导致读屏连读时翻不了页；
+        // 用户自己设过开关的保持原样，其余恢复为开启
+        if (!sp0(c).getBoolean("auto_turn_migrated", false)) {
+            boolean userSet = sp0(c).getBoolean("auto_turn_focus_set", false);
+            sp0(c).edit()
+                    .putBoolean("auto_turn_focus", userSet ? sp0(c).getBoolean("auto_turn_focus", true) : true)
+                    .putBoolean("auto_turn_migrated", true).apply();
+        }
+
         if (!sp0(c).getBoolean("paged_forced", false)) {
             sp0(c).edit().putBoolean("continuous", false)
                     .putBoolean("paged_forced", true).apply();
         }
+        // 已有设置一律以用户选择为准；全新安装、卸载重装、清除数据后默认为关闭
         sp = c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
+    }
+
+    private static boolean isA11yOn(Context c) {
+        try {
+            android.view.accessibility.AccessibilityManager am =
+                    (android.view.accessibility.AccessibilityManager)
+                            c.getApplicationContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
+            return am != null && am.isTouchExplorationEnabled();
+        } catch (Throwable t) {
+            return false;
+        }
     }
 
     public PageStyle style() {
@@ -51,7 +72,7 @@ public class Prefs {
         s.showHeader = sp.getBoolean("show_header", true);
         s.showFooter = sp.getBoolean("show_footer", true);
         s.continuousScroll = sp.getBoolean("continuous", false);
-        s.autoTurnOnFocus = sp.getBoolean("auto_turn_focus", false);
+        s.autoTurnOnFocus = sp.getBoolean("auto_turn_focus", true);
         s.pageAnim = get("page_anim", 1);
         s.volumeTurn = sp.getBoolean("volume_turn", true);
         s.autoSpeak = sp.getBoolean("auto_speak", false);
@@ -59,6 +80,8 @@ public class Prefs {
         s.showProgressBar = sp.getBoolean("show_progress", true);
         s.ttsSpeed = sp.getInt("tts_speed", 100) / 100f;
         s.ocrProof = sp.getBoolean("ocr_proof", false);
+        s.bgSpeak = sp.getBoolean("bg_speak", true);
+        s.bgOcr = sp.getBoolean("bg_ocr", true);
         return s;
     }
 
@@ -85,6 +108,8 @@ public class Prefs {
                 .putBoolean("show_progress", s.showProgressBar)
                 .putInt("tts_speed", Math.round(s.ttsSpeed * 100))
                 .putBoolean("ocr_proof", s.ocrProof)
+                .putBoolean("bg_speak", s.bgSpeak)
+                .putBoolean("bg_ocr", s.bgOcr)
                 .apply();
     }
 
@@ -106,6 +131,14 @@ public class Prefs {
 
     public String encodingChoice() {
         return sp.getString("encoding", "自动检测");
+    }
+
+    public boolean ocrBg() {
+        return sp.getBoolean("bg_ocr", true);
+    }
+
+    public void setOcrBg(boolean v) {
+        sp.edit().putBoolean("bg_ocr", v).apply();
     }
 
     public boolean autoUpdate() {
@@ -198,5 +231,132 @@ public class Prefs {
         l.add("纯黑");
         l.add("黑底黄字高对比");
         return l;
+    }
+
+    // ---- 在线识别（使用者自己填的 Key，只存在本机） ----
+
+    public String onlineAk() {
+        return sp.getString("online_ak", "");
+    }
+
+    public void setOnlineAk(String v) {
+        sp.edit().putString("online_ak", v == null ? "" : v.trim()).apply();
+    }
+
+    public String onlineSk() {
+        return sp.getString("online_sk", "");
+    }
+
+    public void setOnlineSk(String v) {
+        sp.edit().putString("online_sk", v == null ? "" : v.trim()).apply();
+    }
+
+    public boolean onlineEnabled() {
+        return sp.getBoolean("online_enabled", false);
+    }
+
+    public void setOnlineEnabled(boolean on) {
+        sp.edit().putBoolean("online_enabled", on).apply();
+    }
+
+    /** 本月已经用了几次在线识别，跨月自动归零，只在本机记账 */
+    public int onlineUsed() {
+        return onlineUsedThisMonth();
+    }
+
+    /** 手动校准：把本机记账改成指定数，用于跟控制台对齐 */
+    public void setOnlineUsed(int n) {
+        int v = n < 0 ? 0 : n;
+        sp.edit().putString("online_ym", ym()).putInt("online_used", v).apply();
+    }
+
+    /** 百度说过本月次数用完（错误码 17）就把在线锁到月底，跨月自动解除；也能手动取消 */
+    public boolean onlineQuotaOut() {
+        return ym().equals(sp.getString("online_quota_ym", ""));
+    }
+
+    public void setOnlineQuotaOut(boolean out) {
+        sp.edit().putString("online_quota_ym", out ? ym() : "").apply();
+    }
+
+    private static String ym() {
+        java.util.Calendar c = java.util.Calendar.getInstance();
+        return c.get(java.util.Calendar.YEAR) + "-" + (c.get(java.util.Calendar.MONTH) + 1);
+    }
+
+    /** 本月已经用掉多少次在线识别；换月自动归零 */
+    public int onlineUsedThisMonth() {
+        String m = sp.getString("online_ym", "");
+        if (!ym().equals(m)) {
+            sp.edit().putString("online_ym", ym()).putInt("online_used", 0).apply();
+            return 0;
+        }
+        return sp.getInt("online_used", 0);
+    }
+
+    public void bumpOnlineUsed() {
+        int n = onlineUsedThisMonth() + 1;
+        sp.edit().putString("online_ym", ym()).putInt("online_used", n).apply();
+    }
+
+    /** 拍照后先做图像清晰化再认字，默认开 */
+    public boolean scanEnhance() {
+        return sp.getBoolean("scan_enhance", true);
+    }
+
+    public void setScanEnhance(boolean on) {
+        sp.edit().putBoolean("scan_enhance", on).apply();
+    }
+
+    public boolean scanAutoRead() {
+        return sp.getBoolean("scan_auto_read", true);
+    }
+
+    public void setScanAutoRead(boolean on) {
+        sp.edit().putBoolean("scan_auto_read", on).apply();
+    }
+
+    /** 滤掉每页都重复的水印（加微信、某某制作这类） */
+    /** 跨页重复水印一律滤掉，不再给开关 */
+    public boolean watermarkFilter() {
+        return true;
+    }
+
+    public void setWatermarkFilter(boolean on) {
+        sp.edit().putBoolean("watermark_filter", on).apply();
+    }
+
+    public boolean onlinePrecise() {
+        return sp.getBoolean("online_precise", false);
+    }
+
+    public void setOnlinePrecise(boolean on) {
+        sp.edit().putBoolean("online_precise", on).apply();
+    }
+
+    /** 含位置版：带坐标，能分栏。关掉只在读单栏书时才有意义 */
+    public boolean onlineWithLoc() {
+        return sp.getBoolean("online_with_loc", true);
+    }
+
+    public void setOnlineWithLoc(boolean on) {
+        sp.edit().putBoolean("online_with_loc", on).apply();
+    }
+
+    /** 在线只负责认字和给行框，分栏、合行、接句仍然走本机那套版面规则 */
+    public boolean onlineLocalLayout() {
+        return sp.getBoolean("online_local_layout", false);
+    }
+
+    public void setOnlineLocalLayout(boolean on) {
+        sp.edit().putBoolean("online_local_layout", on).apply();
+    }
+
+    public boolean onlineAll() {
+        return sp.getBoolean("online_all", false);
+    }
+
+    public void setOnlineAll(boolean on) {
+        sp.edit().putBoolean("online_all", on).apply();
     }
 }

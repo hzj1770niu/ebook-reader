@@ -68,7 +68,7 @@
             android:layout_width="150dp"
             android:layout_height="210dp"
             android:scaleType="centerCrop"
-            android:contentDescription="书籍封面" />
+            android:contentDescription="封面" />
 
         <TextView
             android:id="@+id/tvSplashTitle"
@@ -118,32 +118,52 @@
                 android:id="@+id/btnToc"
                 style="@style/ToolButton"
                 android:text="目录"
-                android:contentDescription="打开目录，按章节和页码跳转" />
+                android:contentDescription="目录" />
 
             <Button
                 android:id="@+id/btnBookmark"
                 style="@style/ToolButton"
                 android:text="书签"
-                android:contentDescription="打开书签列表，或添加当前页为书签" />
+                android:contentDescription="书签" />
 
             <Button
                 android:id="@+id/btnSearch"
                 style="@style/ToolButton"
                 android:text="搜索"
-                android:contentDescription="在整本书里搜索文字" />
+                android:contentDescription="搜索" />
+
+            <Button
+                android:id="@+id/btnOcrStatus"
+                style="@style/ToolButton"
+                android:visibility="gone"
+                android:text="识别状态"
+                android:contentDescription="查看当前识别进度" />
 
             <Button
                 android:id="@+id/btnReOcr"
                 style="@style/ToolButton"
-                android:text="重认"
+                android:text="重新识别"
                 android:visibility="gone"
-                android:contentDescription="重新识别这本书的每一页，整本重跑一遍本地识别" />
+                android:contentDescription="重新识别整本" />
+
+            <Button
+                android:id="@+id/btnExportText"
+                style="@style/ToolButton"
+                android:text="导出为"
+                android:contentDescription="选择导出格式" />
+
+            <Button
+                android:id="@+id/btnOriginal"
+                style="@style/ToolButton"
+                android:text="原版式"
+                android:visibility="gone"
+                android:contentDescription="按原版式显示" />
 
             <Button
                 android:id="@+id/btnAa"
                 style="@style/ToolButton"
                 android:text="Aa 设置"
-                android:contentDescription="打开阅读设置，调整字号、字体、行距、边距、主题、对齐" />
+                android:contentDescription="阅读设置" />
         </LinearLayout>
 
         <TextView
@@ -179,7 +199,7 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:max="1000"
-                android:contentDescription="阅读进度，拖动可以跳到书的任意位置" />
+                android:contentDescription="阅读进度" />
         </LinearLayout>
 
         <LinearLayout
@@ -191,25 +211,79 @@
                 android:id="@+id/btnPrevPage"
                 style="@style/ToolButton"
                 android:text="上一页"
-                android:contentDescription="上一页。也可以双指向右或向下滑" />
+                android:contentDescription="上一页" />
 
             <Button
                 android:id="@+id/btnSpeak"
                 style="@style/ToolButton"
                 android:text="朗读"
-                android:contentDescription="从当前页开始朗读，会一直读到书末" />
+                android:contentDescription="开始朗读" />
+
+            <Button
+                android:id="@+id/btnSpeakPrev"
+                style="@style/ToolButton"
+                android:text="上一句"
+                android:contentDescription="上一句"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnSpeakNext"
+                style="@style/ToolButton"
+                android:text="下一句"
+                android:contentDescription="下一句"
+                android:visibility="gone" />
+
+            <Button
+                android:id="@+id/btnCloseSpeak"
+                style="@style/ToolButton"
+                android:visibility="gone"
+                android:text="关闭朗读栏"
+                android:contentDescription="关闭朗读导航栏" />
+
+            <Button
+                android:id="@+id/btnGran"
+                style="@style/ToolButton"
+                android:visibility="gone"
+                android:text="按句"
+                android:contentDescription="切换按句导航与按段导航" />
+
+            <Button
+                android:id="@+id/btnNotes"
+                style="@style/ToolButton"
+                android:text="笔记"
+                android:contentDescription="笔记与标记" />
 
             <Button
                 android:id="@+id/btnNextPage"
                 style="@style/ToolButton"
                 android:text="下一页"
-                android:contentDescription="下一页。也可以双指向左或向上滑" />
+                android:contentDescription="下一页" />
+
+            <Button
+                android:id="@+id/btnOcrStatus"
+                style="@style/ToolButton"
+                android:visibility="gone"
+                android:text="识别状态"
+                android:contentDescription="查看当前识别进度" />
+
+            <Button
+                android:id="@+id/btnReOcr"
+                style="@style/ToolButton"
+                android:text="重新识别"
+                android:contentDescription="重新识别这一页" />
+
+            <Button
+                android:id="@+id/btnOcrStatus"
+                style="@style/ToolButton"
+                android:visibility="gone"
+                android:text="识别状态"
+                android:contentDescription="查看当前识别进度" />
 
             <Button
                 android:id="@+id/btnHideBar"
                 style="@style/ToolButton"
                 android:text="收起"
-                android:contentDescription="收起上下工具栏，正文占满屏幕" />
+                android:contentDescription="收起工具栏" />
         </LinearLayout>
     </LinearLayout>
 </FrameLayout>
