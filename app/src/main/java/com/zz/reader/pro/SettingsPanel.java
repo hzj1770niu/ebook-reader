@@ -122,7 +122,7 @@ public class SettingsPanel {
         // ---- 朗读
         header(root, "朗读");
         numberRow(root, "朗读语速", () -> String.format(java.util.Locale.CHINA, "%.1f 倍", s.ttsSpeed),
-                5, 100, 1, () -> Math.round(s.ttsSpeed * 10), v -> s.ttsSpeed = v / 10f);
+                5, 100, 5, () -> Math.round(s.ttsSpeed * 10), v -> s.ttsSpeed = v / 10f);
         switchRow(root, "改排版时提示", () -> prefs.layoutHint() ? "开启" : "关闭",
                 () -> prefs.setLayoutHint(!prefs.layoutHint()));
         switchRow(root, "自动朗读并隐藏工具栏", () -> s.autoSpeak ? "开启" : "关闭",
