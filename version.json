@@ -1,11 +1,11 @@
 {
  "package": "com.zz.reader.pro",
- "versionCode": 193,
- "versionName": "11.12",
- "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.12/ebook_v11.12.apk",
- "sha256": "8f594b40cd4124245f384f2210f472af463df2a1d739edd72e8d91b0e8452788",
- "changelog": "修复连接 SMB 服务器时无法完成认证的问题：输入账号与密码后进行 NTLM 认证所需的加密组件此前未随安装包提供，现已在包内内置，保存凭据后可正常浏览共享目录。\n解决已知问题。",
- "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.12",
- "size": 200294388,
- "changelogAll": "## 11.12\n\n- 修复连接 SMB 服务器时无法完成认证的问题：输入账号与密码后进行 NTLM 认证所需的加密组件此前未随安装包提供，现已在包内内置，保存凭据后可正常浏览共享目录。\n- 解决已知问题。\n"
+ "versionCode": 194,
+ "versionName": "11.13",
+ "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.13/ebook_v11.13.apk",
+ "sha256": "3d1add622e2d246a1fcd9a9314c452d6aa07b6f1738397a1ff2bec33441b8fa4",
+ "changelog": "修复 SMB 服务器已共享磁盘却显示\"这个目录是空的\"：共享列表的类型判断原先写反，只保留了打印队列、把磁盘共享全部过滤掉；现已按磁盘共享类型筛选，并跳过系统共享与打印队列。\n服务器不允许枚举共享时，改为按路径直接读取目录，不再把权限限制显示成空目录。\n解决已知问题。",
+ "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.13",
+ "size": 200294667,
+ "changelogAll": "## 11.13\n\n- 修复 SMB 服务器已共享磁盘却显示\"这个目录是空的\"：共享列表的类型判断原先写反，只保留了打印队列、把磁盘共享全部过滤掉；现已按磁盘共享类型筛选，并跳过系统共享与打印队列。\n- 服务器不允许枚举共享时，改为按路径直接读取目录，不再把权限限制显示成空目录。\n- 解决已知问题。\n"
 }
