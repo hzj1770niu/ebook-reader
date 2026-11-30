@@ -1,11 +1,11 @@
 {
  "package": "com.zz.reader.pro",
- "versionCode": 191,
- "versionName": "11.10",
- "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.10/ebook_v11.10.apk",
- "sha256": "1518ab1ccc0ea1b2126ada44fb57997240b17651f235ed1342b2941b5d5904da",
- "changelog": "解决已知问题。",
- "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.10",
- "size": 197348801,
- "changelogAll": "## 11.10\n\n- 解决已知问题。\n"
+ "versionCode": 192,
+ "versionName": "11.11",
+ "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.11/ebook_v11.11.apk",
+ "sha256": "68c26a74993308b6e5294dcd99e8266a1e8438365c5e1b0ec99143ba1e298544",
+ "changelog": "修复打开书籍时的闪退：阅读界面的自定义无障碍动作编号原先落在系统保留区间，被判定为非法动作而抛出异常；现已统一改到系统允许的自定义区间，打开任意格式的书都不再触发。\n无障碍动作注册失败时只跳过该项，不再影响界面显示。\n解决已知问题。",
+ "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.11",
+ "size": 197349206,
+ "changelogAll": "## 11.11\n\n- 修复打开书籍时的闪退：阅读界面的自定义无障碍动作编号原先落在系统保留区间，被判定为非法动作而抛出异常；现已统一改到系统允许的自定义区间，打开任意格式的书都不再触发。\n- 无障碍动作注册失败时只跳过该项，不再影响界面显示。\n- 解决已知问题。\n"
 }
