@@ -1,11 +1,11 @@
 {
  "package": "com.zz.reader.pro",
- "versionCode": 190,
- "versionName": "11.09",
- "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.09/ebook_v11.09.apk",
- "sha256": "445a4d2974a84894ba6de629a1eb4c31fe702a1d3855400c5d299fcd965579e0",
- "changelog": "打开书籍时不再因识别组件加载失败而闪退：跳过图片内文字的开关改为创建识别引擎时读取，打开任意格式的书都不再提前加载识别库。\n解决已知问题。",
- "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.09",
- "size": 197347921,
- "changelogAll": "## 11.09\n\n- 打开书籍时不再因识别组件加载失败而闪退：跳过图片内文字的开关改为创建识别引擎时读取，打开任意格式的书都不再提前加载识别库。\n- 解决已知问题。\n"
+ "versionCode": 191,
+ "versionName": "11.10",
+ "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.10/ebook_v11.10.apk",
+ "sha256": "1518ab1ccc0ea1b2126ada44fb57997240b17651f235ed1342b2941b5d5904da",
+ "changelog": "解决已知问题。",
+ "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.10",
+ "size": 197348801,
+ "changelogAll": "## 11.10\n\n- 解决已知问题。\n"
 }
