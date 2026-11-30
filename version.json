@@ -1,11 +1,11 @@
 {
  "package": "com.zz.reader.pro",
- "versionCode": 194,
- "versionName": "11.13",
- "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.13/ebook_v11.13.apk",
- "sha256": "3d1add622e2d246a1fcd9a9314c452d6aa07b6f1738397a1ff2bec33441b8fa4",
- "changelog": "修复 SMB 服务器已共享磁盘却显示\"这个目录是空的\"：共享列表的类型判断原先写反，只保留了打印队列、把磁盘共享全部过滤掉；现已按磁盘共享类型筛选，并跳过系统共享与打印队列。\n服务器不允许枚举共享时，改为按路径直接读取目录，不再把权限限制显示成空目录。\n解决已知问题。",
- "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.13",
- "size": 200294667,
- "changelogAll": "## 11.13\n\n- 修复 SMB 服务器已共享磁盘却显示\"这个目录是空的\"：共享列表的类型判断原先写反，只保留了打印队列、把磁盘共享全部过滤掉；现已按磁盘共享类型筛选，并跳过系统共享与打印队列。\n- 服务器不允许枚举共享时，改为按路径直接读取目录，不再把权限限制显示成空目录。\n- 解决已知问题。\n"
+ "versionCode": 195,
+ "versionName": "11.14",
+ "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.14/ebook_v11.14.apk",
+ "sha256": "ca8d7b7e65eb540371934041277c0a37e2eaf6b42a2fcab69197b86dd7f9be0e",
+ "changelog": "修复读取 SMB 共享列表时长时间停在\"正在读取…\"：协议栈自身超时不生效会导致请求无限挂起，现改为先按路径读取服务器根目录、失败再退回共享枚举，并对整次读取设置二十秒上限，超时后给出明确提示。\n缩短连接与应答等待时间，服务器不可达时不再长时间无响应。\n解决已知问题。",
+ "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.14",
+ "size": 200294922,
+ "changelogAll": "## 11.14\n\n- 修复读取 SMB 共享列表时长时间停在\"正在读取…\"：协议栈自身超时不生效会导致请求无限挂起，现改为先按路径读取服务器根目录、失败再退回共享枚举，并对整次读取设置二十秒上限，超时后给出明确提示。\n- 缩短连接与应答等待时间，服务器不可达时不再长时间无响应。\n- 解决已知问题。\n"
 }
