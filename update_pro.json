@@ -1,11 +1,11 @@
 {
  "package": "com.zz.reader.pro",
- "versionCode": 192,
- "versionName": "11.11",
- "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.11/ebook_v11.11.apk",
- "sha256": "68c26a74993308b6e5294dcd99e8266a1e8438365c5e1b0ec99143ba1e298544",
- "changelog": "修复打开书籍时的闪退：阅读界面的自定义无障碍动作编号原先落在系统保留区间，被判定为非法动作而抛出异常；现已统一改到系统允许的自定义区间，打开任意格式的书都不再触发。\n无障碍动作注册失败时只跳过该项，不再影响界面显示。\n解决已知问题。",
- "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.11",
- "size": 197349206,
- "changelogAll": "## 11.11\n\n- 修复打开书籍时的闪退：阅读界面的自定义无障碍动作编号原先落在系统保留区间，被判定为非法动作而抛出异常；现已统一改到系统允许的自定义区间，打开任意格式的书都不再触发。\n- 无障碍动作注册失败时只跳过该项，不再影响界面显示。\n- 解决已知问题。\n"
+ "versionCode": 193,
+ "versionName": "11.12",
+ "apkUrl": "https://github.com/hzj1770niu/ebook-reader/releases/download/v11.12/ebook_v11.12.apk",
+ "sha256": "8f594b40cd4124245f384f2210f472af463df2a1d739edd72e8d91b0e8452788",
+ "changelog": "修复连接 SMB 服务器时无法完成认证的问题：输入账号与密码后进行 NTLM 认证所需的加密组件此前未随安装包提供，现已在包内内置，保存凭据后可正常浏览共享目录。\n解决已知问题。",
+ "releasePage": "https://github.com/hzj1770niu/ebook-reader/releases/tag/v11.12",
+ "size": 200294388,
+ "changelogAll": "## 11.12\n\n- 修复连接 SMB 服务器时无法完成认证的问题：输入账号与密码后进行 NTLM 认证所需的加密组件此前未随安装包提供，现已在包内内置，保存凭据后可正常浏览共享目录。\n- 解决已知问题。\n"
 }
