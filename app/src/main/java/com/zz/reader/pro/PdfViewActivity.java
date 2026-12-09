@@ -65,6 +65,9 @@ public class PdfViewActivity extends Activity {
     private float speed = 1f;
     /** 连着几页都没认出文字，别一直往下空翻 */
     private int emptyPages = 0;
+    /** 这一页开口的时间与估算时长：语音引擎不回报念完时按它兜底推进 */
+    private long utterStartAt = 0;
+    private long utterBudgetMs = 0;
 
     @Override
     protected void onCreate(Bundle b) {
@@ -170,7 +173,7 @@ public class PdfViewActivity extends Activity {
         }
         if (speed < 0.5f) speed = 0.5f;
         if (speed > 4f) speed = 4f;
-        tts = new TextToSpeech(this, status -> {
+        tts = TtsEngines.create(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 try {
                     tts.setLanguage(Locale.CHINA);
@@ -246,6 +249,7 @@ public class PdfViewActivity extends Activity {
     private void toggleSpeak() {
         if (speaking) {
             speaking = false;
+            utterStartAt = 0;
             stopSpeak();
             updateSpeakButton();
             toast("已停止朗读");
@@ -273,6 +277,11 @@ public class PdfViewActivity extends Activity {
                     tts.setSpeechRate(speed);
                     utterId = "p" + page + "-" + System.nanoTime();
                     tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, utterId);
+                    utterStartAt = System.currentTimeMillis();
+                    // 按中文字数估时长：每秒约 4.5 字，除以倍数，再留一半余量
+                    double sec = text.length() / 4.5 / Math.max(0.5f, speed);
+                    utterBudgetMs = (long) (sec * 1000 * 1.5) + 5000;
+                    armWatchdog();
                 } catch (Throwable e) {
                     speaking = false;
                     updateSpeakButton();
@@ -309,7 +318,17 @@ public class PdfViewActivity extends Activity {
     /** 一页念完了：还在读就翻下一页接着念 */
     private void onSpoken(String id) {
         if (!speaking) return;
-        if (id == null || !id.equals(utterId)) return;   // 上一次朗读留下的回声，不理
+        // 只拦明显属于别的页的回声；引擎把标识留空或改写时不能当作回声丢掉，
+        // 否则永远等不到"念完"，停在当前页不往下走
+        if (id != null && !id.isEmpty() && !id.equals(utterId)
+                && !id.startsWith("p" + page + "-")) return;
+        onPageSpoken();
+    }
+
+    /** 当前页结束，推进到下一页 */
+    private void onPageSpoken() {
+        if (!speaking) return;
+        utterStartAt = 0;
         if (page >= total) {
             speaking = false;
             updateSpeakButton();
@@ -320,6 +339,26 @@ public class PdfViewActivity extends Activity {
         speakCurrent();
     }
 
+    /** 兜底：超过估算时长仍没收到念完信号，就当这一页念完了 */
+    private void armWatchdog() {
+        pv.removeCallbacks(watchdog);
+        pv.postDelayed(watchdog, Math.max(1000, utterBudgetMs));
+    }
+
+    private final Runnable watchdog = new Runnable() {
+        @Override
+        public void run() {
+            if (!speaking || utterStartAt <= 0) return;
+            long elapsed = System.currentTimeMillis() - utterStartAt;
+            if (elapsed < utterBudgetMs) {
+                pv.postDelayed(this, Math.max(500, utterBudgetMs - elapsed));
+                return;
+            }
+            utterStartAt = 0;
+            onPageSpoken();
+        }
+    };
+
     private void updateSpeakButton() {
         if (btnSpeak == null) return;
         btnSpeak.setText(speaking ? "停止" : "朗读");
@@ -328,6 +367,8 @@ public class PdfViewActivity extends Activity {
     }
 
     private void stopSpeak() {
+        utterStartAt = 0;
+        if (pv != null) pv.removeCallbacks(watchdog);
         if (tts != null) try { tts.stop(); } catch (Throwable ignore) {}
     }
 
@@ -381,17 +422,19 @@ public class PdfViewActivity extends Activity {
                 speaking = false;
                 stopSpeak();
                 updateSpeakButton();
+                // 手动翻页才把焦点交回页面，让读屏从这页开头念。
+                // 连续朗读自动翻页时不能抢焦点：读屏会把整页文字再念一遍，
+                // 听起来就像同一页被反复朗读、不往下走。
+                pv.post(() -> {
+                    pv.requestFocus();
+                    try {
+                        pv.performAccessibilityAction(
+                                AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
+                        pv.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_FOCUSED);
+                    } catch (Throwable ignore) {
+                    }
+                });
             }
-            // 翻完页把焦点落到这一页的正文开头，读屏从这里往下念
-            pv.post(() -> {
-                pv.requestFocus();
-                try {
-                    pv.performAccessibilityAction(
-                            AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
-                    pv.sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_FOCUSED);
-                } catch (Throwable ignore) {
-                }
-            });
         } catch (Throwable e) {
             toast("这一页渲染不出来：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
         } finally {
@@ -463,9 +506,9 @@ public class PdfViewActivity extends Activity {
         private float lastX, lastY;
         private float downX, downY;
         private boolean flippedThisGesture;
-        private static final int ACT_SPEAK = 2001;
-        private static final int ACT_NEXT = 2002;
-        private static final int ACT_PREV = 2003;
+        private static final int ACT_SPEAK = A11y.PLANE_SPEAK;
+        private static final int ACT_NEXT = A11y.PLANE_NEXT;
+        private static final int ACT_PREV = A11y.PLANE_PREV;
 
         private final ScaleGestureDetector sgd;
         private final GestureDetector gd;

@@ -88,10 +88,21 @@ public class TxtParser implements BookParser {
     }
 
     private void buildChapters(Book book, List<String> paragraphs) {
+        // 桌面规则这一档只用来补旧规则漏掉的标题（自序、代序、引言、结语、跋）。
+        // 先预扫：命中过多说明这本书不是章节体，只是把这类词当小标题反复用，
+        // 整本放弃新规则，宁可少切，不让目录被塞爆。
+        int extraHits = 0;
+        for (String p : paragraphs) {
+            if (!TextUtil.isChapterTitle(p) && TextUtil.isDesktopExtraTitle(p)) extraHits++;
+        }
+        boolean useExtra = extraHits > 0 && extraHits <= 200;
+
         Chapter current = null;
         List<String> pre = new ArrayList<>();
         for (String p : paragraphs) {
-            if (TextUtil.isChapterTitle(p)) {
+            boolean isHead = TextUtil.isChapterTitle(p)
+                    || (useExtra && TextUtil.isDesktopExtraTitle(p));
+            if (isHead) {
                 if (current != null) book.addChapter(current);
                 if (current == null && !pre.isEmpty()) {
                     Chapter head = new Chapter("开始", true);
@@ -109,11 +120,38 @@ public class TxtParser implements BookParser {
             }
         }
         if (current != null) book.addChapter(current);
+        tidyChapters(book);
         if (book.chapters.isEmpty() && !pre.isEmpty()) {
             Chapter c = new Chapter("正文", true);
             for (String s : pre) c.addText(s);
             book.addChapter(c);
         }
+    }
+
+    /**
+     * 清掉空章和相邻同名章。
+     * 带目录页的书会出现「第一章」只在目录里出现一次、正文里却没有内容的情况，
+     * 切完就是只有标题没有正文的空章，读屏读到这儿像卡住。相邻同名的后一个通常是正文，
+     * 保留后者；只有一个章时不动，避免把整本书的兜底章删掉。
+     */
+    private void tidyChapters(Book book) {
+        if (book.chapters.size() < 2) return;
+        List<Chapter> keep = new ArrayList<>();
+        for (Chapter c : book.chapters) {
+            if (c.items.isEmpty()) continue;
+            if (!keep.isEmpty()) {
+                String a = TextUtil.normalizeLine(keep.get(keep.size() - 1).title);
+                String b = TextUtil.normalizeLine(c.title);
+                if (!a.isEmpty() && a.equals(b)) {
+                    keep.set(keep.size() - 1, c);
+                    continue;
+                }
+            }
+            keep.add(c);
+        }
+        if (keep.isEmpty()) return;
+        book.chapters.clear();
+        book.chapters.addAll(keep);
     }
 
     public static String stripExtension(String name) {

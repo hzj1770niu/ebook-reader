@@ -33,6 +33,9 @@ public class SettingsPanel {
 
         /** 发起整本云端精解析（只有 PDF 有这一步） */
         void onCloudDoc();
+
+        /** 换过语音引擎，朗读实例需要按新引擎重建 */
+        void onTtsEngineChanged();
     }
 
     private final Activity act;
@@ -82,8 +85,7 @@ public class SettingsPanel {
                 () -> s.bgSpeak = !s.bgSpeak);
         note(root, "后台朗读：开启后切换至后台或锁屏时朗读继续，通知栏显示朗读状态。"
                 + "朗读导航：朗读期间显示导航按钮，可在按句与按段之间切换。"
-                + "朗读使用系统文字转语音默认语音库，勿与读屏共用，否则读屏发声会打断朗读。"
-                + "更换朗读语音库请在系统文字转语音设置中修改；读屏语音库请在本机读屏软件中切换。");
+                + "朗读所用引擎在本面板“语音引擎”项中选择，默认跟随系统；读屏语音库请在本机读屏软件中切换。");
         header(root, "布局");
         numberRow(root, "左右页边距", () -> s.marginHorizontalDp + " 点", 6, 40, 2,
                 () -> s.marginHorizontalDp, v -> s.marginHorizontalDp = v);
@@ -121,6 +123,8 @@ public class SettingsPanel {
 
         // ---- 朗读
         header(root, "朗读");
+        button(root, "语音引擎：" + TtsEngines.currentLabel(act), this::pickTtsEngine);
+        note(root, "默认跟随系统语音库。可在本应用内改用其他已安装的引擎，只影响本应用的朗读，不改动系统的默认语音设置。");
         numberRow(root, "朗读语速", () -> String.format(java.util.Locale.CHINA, "%.1f 倍", s.ttsSpeed),
                 5, 100, 5, () -> Math.round(s.ttsSpeed * 10), v -> s.ttsSpeed = v / 10f);
         switchRow(root, "改排版时提示", () -> prefs.layoutHint() ? "开启" : "关闭",
@@ -134,6 +138,10 @@ public class SettingsPanel {
 
         // ---- 文件
         header(root, "文件");
+        switchRow(root, "跳过图片内文字", () -> s.skipImgText ? "开启" : "关闭",
+                () -> s.skipImgText = !s.skipImgText);
+        note(root, "开启后，版面分析判定为图片的区块（网页截图、软件界面、整版广告）里识别出的零碎文字不计入正文。"
+                + "若某页的插图里确有需要朗读的文字，可临时关闭此项。");
         switchRow(root, "文字层校对（PDF 逐页重新识别）", () -> s.ocrProof ? "开启" : "关闭",
                 () -> s.ocrProof = !s.ocrProof);
         note(root, "提示：文字版 PDF 的文字层可能带有错字，打开后每页会重新识别，以识别结果为准，首次较慢。");
@@ -176,6 +184,34 @@ public class SettingsPanel {
                     cb.onLayoutChanged();
                 })
                 .create();
+    }
+
+    /** 选语音引擎：跟随系统 + 本机已装的各个引擎 */
+    private void pickTtsEngine() {
+        java.util.List<TtsEngines.Engine> all = TtsEngines.list(act);
+        String cur = prefs.ttsEngine();
+        String[] items = new String[all.size() + 1];
+        items[0] = cur.isEmpty() ? "跟随系统（当前）" : "跟随系统";
+        int checked = 0;
+        for (int i = 0; i < all.size(); i++) {
+            TtsEngines.Engine e = all.get(i);
+            StringBuilder sb = new StringBuilder(e.label);
+            if (e.isDefault) sb.append("（系统默认）");
+            if (e.pkg.equals(cur)) {
+                sb.append("（当前）");
+                checked = i + 1;
+            }
+            items[i + 1] = sb.toString();
+        }
+        new AlertDialog.Builder(act)
+                .setTitle("语音引擎")
+                .setSingleChoiceItems(items, checked, (d, which) -> {
+                    prefs.setTtsEngine(which == 0 ? "" : all.get(which - 1).pkg);
+                    d.dismiss();
+                    cb.onTtsEngineChanged();
+                })
+                .setNegativeButton("取消", null)
+                .show();
     }
 
     private String fontName() {

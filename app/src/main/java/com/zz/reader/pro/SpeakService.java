@@ -347,20 +347,8 @@ public class SpeakService extends Service {
         if (prev == null || prev.isEmpty()) prev = "上一句";
         if (next == null || next.isEmpty()) next = "下一句";
         Notification n = build(title, text, prev, next, playing);
-        try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
-            } else {
-                startForeground(NOTIFY_ID, n);
-            }
-        } catch (Throwable t) {
-            android.util.Log.w("BgService", "startForeground 失败", t);
-            try {
-                startForeground(NOTIFY_ID, n);
-            } catch (Throwable t2) {
-                android.util.Log.w("BgService", "startForeground 降级失败", t2);
-            }
-        }
+        SysCompat.startForeground(this, NOTIFY_ID, n,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
         updateSession(title, text, playing);
         playingNow = playing;
         if (playing) requestFocus();
@@ -404,13 +392,7 @@ public class SpeakService extends Service {
     private Notification build(String title, String text, String prevLabel,
                                String nextLabel, boolean playing) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "后台朗读",
-                    NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("朗读在后台进行时显示，可在锁屏上切换上一句、下一句或上一段、下一段");
-            ch.setLockscreenVisibility(Notification.VISIBILITY_PUBLIC);
-            nm.createNotificationChannel(ch);
-        }
+        SysCompat.channel(this, CHANNEL, "后台朗读", NotificationManager.IMPORTANCE_LOW, false);
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,

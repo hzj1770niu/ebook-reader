@@ -81,7 +81,7 @@ public class EpubExportService extends Service {
         if (running) return START_NOT_STICKY;
 
         notifyChan();
-        startForeground(NOTI_ID, buildNoti("正在准备", true));
+        SysCompat.startForeground(this, NOTI_ID, buildNoti("正在准备", true), 0);
 
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -120,6 +120,7 @@ public class EpubExportService extends Service {
             try (OutputStream os = getContentResolver().openOutputStream(uri)) {
                 if (os == null) throw new Exception("写不进去");
                 OcrEngine o = OcrEngine.get();
+                OcrEngine.skipFigureText = new com.zz.reader.pro.Prefs(this).style().skipImgText;
                 int pc = o.pageCountOf(pdf);
                 total = pc;
                 com.zz.reader.pro.core.EpubTask.saveDone(this, 0, pc);
@@ -182,7 +183,8 @@ public class EpubExportService extends Service {
     /** 把结果写成一句人话，跳过页、无字页都点名列出 */
     private static String describe(EpubExporter.Result r, boolean withImages) {
         StringBuilder sb = new StringBuilder();
-        sb.append("导出完成：共 ").append(r.pages).append(" 页");
+        sb.append("导出完成：共 ").append(r.pages).append(" 页、").append(r.chapters).append(" 章");
+        if (r.cloudPages > 0) sb.append("，其中 ").append(r.cloudPages).append(" 页直接复用云端解析结果");
         if (withImages) sb.append("，").append(r.images).append(" 张插图");
         else sb.append("（纯文本）");
         if (r.skipped.size() > 0) {
@@ -233,10 +235,8 @@ public class EpubExportService extends Service {
             Notification.Builder b;
             if (Build.VERSION.SDK_INT >= 26) {
                 if (chanCreated == null || !CHANNEL_DONE.equals(chanCreated)) {
-                    NotificationChannel ch = new NotificationChannel(CHANNEL_DONE, "导出结果",
-                            NotificationManager.IMPORTANCE_DEFAULT);
-                    ch.setShowBadge(true);
-                    nm.createNotificationChannel(ch);
+                    SysCompat.channel(this, CHANNEL_DONE, "导出结果",
+                            NotificationManager.IMPORTANCE_DEFAULT, true);
                     chanCreated = CHANNEL_DONE;
                 }
                 b = new Notification.Builder(this, CHANNEL_DONE);
@@ -261,15 +261,8 @@ public class EpubExportService extends Service {
     }
     private void notifyChan() {
         if (Build.VERSION.SDK_INT < 26) return;
-        try {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "导出",
-                    NotificationManager.IMPORTANCE_LOW);
-            ch.setShowBadge(false);
-            nm.createNotificationChannel(ch);
+        if (SysCompat.channel(this, CHANNEL, "导出", NotificationManager.IMPORTANCE_LOW, false)) {
             chanCreated = CHANNEL;
-        } catch (Throwable ignore) {
         }
     }
 

@@ -27,6 +27,20 @@ public class A11y {
     public static final int SEL_END = R.id.a11y_sel_end;
     public static final int SEL_CLEAR = R.id.a11y_sel_clear;
 
+    /**
+     * 自定义动作编号必须落在 0x01000000 以上；低于这个范围会被系统当成"标准动作"校验，
+     * 编号不合法时 addAction 直接抛 IllegalArgumentException（Invalid standard action id）。
+     */
+    public static final int PAGE_PREV = 0x01000001;
+    public static final int PAGE_NEXT = 0x01000002;
+    public static final int SPEAK_FROM_HERE = 0x01000003;
+    public static final int SPEAK_STOP = 0x01000004;
+    public static final int SHOW_TOOLS = 0x01000005;
+    public static final int HIDE_TOOLS = 0x01000006;
+    public static final int PLANE_SPEAK = 0x01000011;
+    public static final int PLANE_NEXT = 0x01000012;
+    public static final int PLANE_PREV = 0x01000013;
+
     public static class Act {
         int id;
         String label;
@@ -76,7 +90,9 @@ public class A11y {
             List<Act> acts = MAP.get(host);
             if (acts == null) return;
             for (Act a : acts) {
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(a.id, a.label));
+                final AccessibilityNodeInfo.AccessibilityAction act =
+                        new AccessibilityNodeInfo.AccessibilityAction(a.id, a.label);
+                SysCompat.run("无障碍动作注册", () -> info.addAction(act));
             }
         }
 

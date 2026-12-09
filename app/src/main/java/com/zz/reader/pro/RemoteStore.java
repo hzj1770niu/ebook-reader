@@ -69,6 +69,15 @@ public class RemoteStore {
         }
     }
 
+    /** 就地改掉某一台服务器的配置，不动它在列表里的位置 */
+    public void update(int index, Server s) {
+        List<Server> cur = list();
+        if (index >= 0 && index < cur.size()) {
+            cur.set(index, s);
+            save(cur);
+        }
+    }
+
     private void save(List<Server> list) {
         StringBuilder sb = new StringBuilder();
         for (Server s : list) {

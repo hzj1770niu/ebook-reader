@@ -43,6 +43,10 @@ public class EpubExporter {
         public final List<Integer> skipped = new ArrayList<>();
         /** 写进去了、但一个字也没识别出来的页码 */
         public final List<Integer> emptyPages = new ArrayList<>();
+        /** 直接复用云端整本解析结果的页数，这些页没有再做本地识别 */
+        public int cloudPages;
+        /** 导出成一章一章的时候，最后落成的章数 */
+        public int chapters;
     }
 
     private static final String END = "。！？…?!";
@@ -90,7 +94,9 @@ public class EpubExporter {
                     + "<rootfile full-path=\"OEBPS/content.opf\" "
                     + "media-type=\"application/oebps-package+xml\"/></rootfiles></container>");
 
-            List<Integer> chapterPages = new ArrayList<>();
+            // 按章节攒正文：翻到章节标题就从这里另起一章，目录按章名排，不再一页一个文件
+            List<Chap> chaps = new ArrayList<>();
+            Chap cur = newChap(chaps);
             for (int i = 0; i < total; i++) {
                 if (cb != null && cb.onStart(i + 1, total)) {
                     res.cancelled = true;
@@ -98,58 +104,108 @@ public class EpubExporter {
                 }
                 Bitmap bmp = null;
                 try {
-                    EpubPageCache.Page pc = cache == null ? null : cache.load(i + 1);
-                    boolean fresh = false;
-                    if (pc == null) {
-                        bmp = ocr.renderPage(pdf, i, 1500);
-                        if (bmp == null) {
-                            res.skipped.add(i + 1);
-                            if (cb != null) cb.onDone(i + 1, total);
-                            continue;
-                        }
-                        PageStruct ps = ocr.analyzePage(bmp, wmDir, i + 1, fast);
-                        pc = new EpubPageCache.Page();
-                        pc.ps = ps;
-                        if (withImages) {
-                            for (PageStruct.Rect r : ps.pics) {
-                                byte[] jpg = cropJpeg(bmp, r, 1200);
-                                if (jpg == null) continue;
-                                pc.pics.add(r);
-                                pc.jpgs.add(jpg);
+                    List<Object[]> items = new ArrayList<>();   // {y, html, 原文字}
+                    // 云端整本解析已经认过的页：直接拿结果，跳过本地版面分析与识别
+                    String ct = readCloudText(cacheDir, i + 1);
+                    if (ct != null) {
+                        if (ct.isEmpty()) {
+                            // 云端判为整页图片：带插图时把整页画出来挂上，纯文字导出就留空页
+                            if (withImages) {
+                                bmp = ocr.renderPage(pdf, i, 1500);
+                                byte[] jpg = bmp == null ? null : jpegBytes(bmp);
+                                if (jpg != null) {
+                                    String nm = String.format(Locale.US, "p%03d_%d.jpg", i + 1, res.images);
+                                    putBytes(zos, "OEBPS/img/" + nm, jpg);
+                                    images.add(nm);
+                                    res.images++;
+                                    items.add(new Object[]{0f,
+                                            "<div class=\"pic\"><img src=\"img/" + nm
+                                                    + "\" alt=\"整页图片\"/></div>", null});
+                                }
+                            }
+                            res.emptyPages.add(i + 1);
+                        } else {
+                            float y = 0f;
+                            for (String line : ct.split("\n")) {
+                                String t2 = line.trim();
+                                if (t2.isEmpty()) continue;
+                                items.add(new Object[]{y, paraHtml(t2), t2});
+                                y += 10f;
                             }
                         }
-                        fresh = true;
-                    }
-                    PageStruct ps = pc.ps;
-                    StringBuilder body = new StringBuilder();
-                    body.append("<p class=\"pg\">第 ").append(i + 1).append(" 页</p>");
-                    List<Object[]> items = new ArrayList<>();   // {y, html}
-                    for (Object[] o : paragraphs(ps)) items.add(o);
-                    for (int k = 0; withImages && k < pc.pics.size(); k++) {
-                        String nm = String.format(Locale.US, "p%03d_%d.jpg", i + 1, res.images);
-                        putBytes(zos, "OEBPS/img/" + nm, pc.jpgs.get(k));
-                        images.add(nm);
-                        res.images++;
-                        items.add(new Object[]{pc.pics.get(k).y0,
-                                "<div class=\"pic\"><img src=\"../img/" + nm + "\" alt=\"插图\"/></div>"});
-                    }
-                    Collections.sort(items, new Comparator<Object[]>() {
-                        @Override
-                        public int compare(Object[] a, Object[] b) {
-                            float ya = (Float) a[0], yb = (Float) b[0];
-                            return ya < yb ? -1 : (ya == yb ? 0 : 1);
+                        res.cloudPages++;
+                    } else {
+                        EpubPageCache.Page pc = cache == null ? null : cache.load(i + 1);
+                        boolean fresh = false;
+                        if (pc == null) {
+                            bmp = ocr.renderPage(pdf, i, 1500);
+                            if (bmp == null) {
+                                res.skipped.add(i + 1);
+                                if (cb != null) cb.onDone(i + 1, total);
+                                continue;
+                            }
+                            PageStruct ps = ocr.analyzePage(bmp, wmDir, i + 1, fast);
+                            pc = new EpubPageCache.Page();
+                            pc.ps = ps;
+                            if (withImages) {
+                                for (PageStruct.Rect r : ps.pics) {
+                                    byte[] jpg = cropJpeg(bmp, r, 1200);
+                                    if (jpg == null) continue;
+                                    pc.pics.add(r);
+                                    pc.jpgs.add(jpg);
+                                }
+                            }
+                            fresh = true;
                         }
-                    });
-                    for (Object[] o : items) body.append((String) o[1]);
+                        PageStruct ps = pc.ps;
+                        for (Object[] o : paragraphs(ps)) items.add(o);
+                        for (int k = 0; withImages && k < pc.pics.size(); k++) {
+                            String nm = String.format(Locale.US, "p%03d_%d.jpg", i + 1, res.images);
+                            putBytes(zos, "OEBPS/img/" + nm, pc.jpgs.get(k));
+                            images.add(nm);
+                            res.images++;
+                            items.add(new Object[]{pc.pics.get(k).y0,
+                                    "<div class=\"pic\"><img src=\"img/" + nm + "\" alt=\"插图\"/></div>",
+                                    null});
+                        }
+                        Collections.sort(items, new Comparator<Object[]>() {
+                            @Override
+                            public int compare(Object[] a, Object[] b) {
+                                float ya = (Float) a[0], yb = (Float) b[0];
+                                return ya < yb ? -1 : (ya == yb ? 0 : 1);
+                            }
+                        });
+                        if (ps.lines.isEmpty()) res.emptyPages.add(i + 1);
+                        if (fresh && withImages && cache != null) cache.save(i + 1, ps, pc.pics, pc.jpgs);
+                    }
 
-                    String name = String.format(Locale.US, "OEBPS/ch%03d.xhtml", i + 1);
-                    put(zos, name, "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
-                            + "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>"
-                            + esc(title) + " 第" + (i + 1) + "页</title><style>" + CSS
-                            + "</style></head><body>" + body + "</body></html>");
-                    chapterPages.add(i + 1);
-                    if (ps.lines.isEmpty()) res.emptyPages.add(i + 1);
-                    if (fresh && withImages && cache != null) cache.save(i + 1, ps, pc.pics, pc.jpgs);
+                    res.pages++;
+                    // 本页从哪一条起算新章：第一条章节标题的位置；找不到就整页接在上一章后面
+                    int splitAt = -1;
+                    for (int k = 0; k < items.size(); k++) {
+                        String raw = (String) items.get(k)[2];
+                        if (raw != null && TextUtil.isChapterTitle(raw)) {
+                            splitAt = k;
+                            break;
+                        }
+                    }
+                    if (splitAt != 0) cur.body.append(pageMark(i + 1));
+                    for (int k = 0; k < items.size(); k++) {
+                        if (k == splitAt) {
+                            String raw = TextUtil.cleanTitle((String) items.get(k)[2]);
+                            if (cur.body.length() == 0 && cur.title.isEmpty()) {
+                                // 上一章还没落下任何字，标题就记在这一章上，不另起一个空章
+                                cur.title = raw;
+                                cur.startPage = i + 1;
+                            } else {
+                                cur = newChap(chaps);
+                                cur.title = raw;
+                                cur.startPage = i + 1;
+                            }
+                        }
+                        cur.body.append((String) items.get(k)[1]);
+                        if (k == splitAt && splitAt == 0) cur.body.append(pageMark(i + 1));
+                    }
                     if (cb != null) cb.onDone(i + 1, total);
                 } catch (Throwable e) {
                     // 单页出事不整本作废，记下来接着往下导
@@ -164,26 +220,80 @@ public class EpubExporter {
                 return res;
             }
 
+            // 不夹任何内容的章丢掉（第一页直接是章节标题时会留下一个空占位）
+            List<Chap> real = new ArrayList<>();
+            for (Chap c : chaps) if (c.body.length() > 0) real.add(c);
+            if (real.isEmpty()) {
+                Chap only = newChap(chaps);
+                only.body.append("<p>（这本书没有识别出正文）</p>");
+                real.add(only);
+            }
+
+            StringBuilder manifest = new StringBuilder();
+            StringBuilder spine = new StringBuilder();
+
+            // 封面直接拿原书第一页画一张，排在目录和正文最前
+            if (withImages) {
+                Bitmap cbmp = null;
+                try {
+                    cbmp = ocr.renderPage(pdf, 0, 1200);
+                    byte[] cjpg = cbmp == null ? null : jpegBytes(cbmp);
+                    if (cjpg != null) {
+                        putBytes(zos, "OEBPS/img/cover.jpg", cjpg);
+                        put(zos, "OEBPS/cover.xhtml",
+                                "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                                + "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>封面</title>"
+                                + "<style>body{margin:0;padding:0;text-align:center;}"
+                                + "img{max-width:100%;max-height:100%;}</style></head>"
+                                + "<body><img src=\"img/cover.jpg\" alt=\"封面\"/></body></html>");
+                        manifest.append("<item id=\"cover-img\" href=\"img/cover.jpg\" "
+                                + "media-type=\"image/jpeg\" properties=\"cover-image\"/>");
+                        manifest.append("<item id=\"cover\" href=\"cover.xhtml\" "
+                                + "media-type=\"application/xhtml+xml\"/>");
+                        spine.append("<itemref idref=\"cover\"/>");
+                    }
+                } catch (Throwable ignore) {
+                } finally {
+                    if (cbmp != null && !cbmp.isRecycled()) cbmp.recycle();
+                }
+            }
+
             StringBuilder nav = new StringBuilder();
             nav.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
                .append("<html xmlns=\"http://www.w3.org/1999/xhtml\" ")
                .append("xmlns:epub=\"http://www.idpf.org/2007/ops\"><head><title>目录</title></head>")
                .append("<body><nav epub:type=\"toc\"><h1>目录</h1><ol>");
-            for (int pg : chapterPages) {
-                nav.append("<li><a href=\"ch").append(String.format(Locale.US, "%03d", pg))
-                   .append(".xhtml\">第 ").append(pg).append(" 页</a></li>");
+            List<String> chapFiles = new ArrayList<>();
+            List<String> chapNames = new ArrayList<>();
+            for (int k = 0; k < real.size(); k++) {
+                Chap c = real.get(k);
+                String nm = String.format(Locale.US, "ch%03d.xhtml", k + 1);
+                String id = String.format(Locale.US, "%03d", k + 1);
+                String head = c.title.isEmpty()
+                        ? (k == 0 ? "开篇" : "第 " + c.startPage + " 页起") : c.title;
+                put(zos, "OEBPS/" + nm,
+                        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n"
+                        + "<html xmlns=\"http://www.w3.org/1999/xhtml\"><head><title>"
+                        + esc(head) + "</title><style>" + CSS
+                        + "</style></head><body>" + c.body + "</body></html>");
+                chapFiles.add(nm);
+                chapNames.add(head);
+                manifest.append("<item id=\"c").append(id).append("\" href=\"").append(nm)
+                        .append("\" media-type=\"application/xhtml+xml\"/>");
+                spine.append("<itemref idref=\"c").append(id).append("\"/>");
+                nav.append("<li><a href=\"").append(nm).append("\">")
+                   .append(esc(head)).append("</a></li>");
             }
-            nav.append("</ol></nav></body></html>");
+            nav.append("</ol></nav>");
+            if (chapFiles.size() > 0) {
+                nav.append("<nav epub:type=\"landmarks\" hidden=\"\"><ol>")
+                   .append("<li><a epub:type=\"toc\" href=\"nav.xhtml\">目录</a></li>")
+                   .append("<li><a epub:type=\"bodymatter\" href=\"").append(chapFiles.get(0))
+                   .append("\">正文</a></li></ol></nav>");
+            }
+            nav.append("</body></html>");
             put(zos, "OEBPS/nav.xhtml", nav.toString());
 
-            StringBuilder manifest = new StringBuilder();
-            StringBuilder spine = new StringBuilder();
-            for (int pg : chapterPages) {
-                String id = String.format(Locale.US, "%03d", pg);
-                manifest.append("<item id=\"c").append(id).append("\" href=\"ch").append(id)
-                        .append(".xhtml\" media-type=\"application/xhtml+xml\"/>");
-                spine.append("<itemref idref=\"c").append(id).append("\"/>");
-            }
             for (String nm : images) {
                 manifest.append("<item id=\"i_").append(nm).append("\" href=\"img/").append(nm)
                         .append("\" media-type=\"image/jpeg\"/>");
@@ -197,16 +307,65 @@ public class EpubExporter {
                     + "xmlns:dc=\"http://purl.org/dc/elements/1.1/\">"
                     + "<dc:identifier id=\"uid\">zz-" + md5(pdf.getName()) + "</dc:identifier>"
                     + "<dc:title>" + esc(title) + "</dc:title><dc:language>zh</dc:language>"
-                    + "<meta property=\"dcterms:modified\">" + modified + "</meta></metadata>"
+                    + "<meta property=\"dcterms:modified\">" + modified + "</meta>"
+                    + (spine.indexOf("idref=\"cover\"") >= 0
+                        ? "<meta name=\"cover\" content=\"cover-img\"/>" : "")
+                    + "</metadata>"
                     + "<manifest><item id=\"nav\" href=\"nav.xhtml\" "
                     + "media-type=\"application/xhtml+xml\" properties=\"nav\"/>"
                     + manifest + "</manifest><spine>" + spine + "</spine></package>");
             zos.finish();
-            res.pages = chapterPages.size();
+            res.chapters = real.size();
             return res;
         } finally {
             try { zos.close(); } catch (Throwable ignore) {}
         }
+    }
+
+    /**
+     * 读云端整本解析写下的正文：p数字.txt 存在就说明这一页云端认过。
+     * 返回 null 表示没有云端结果（照旧本地识别）；返回空串表示整页图片。
+     */
+    private static String readCloudText(File ocrDir, int pageNo) {
+        if (ocrDir == null) return null;
+        File f = new File(ocrDir, "p" + pageNo + ".txt");
+        if (!f.isFile() || f.length() == 0) return null;
+        String t = null;
+        try {
+            t = CacheIO.read(f);
+        } catch (Throwable e) {
+            return null;
+        }
+        if (t == null) return null;
+        String s = t.trim();
+        if (s.isEmpty() || "[[PAGE_IMAGE]]".equals(s)
+                || PdfBookParser.EMPTY_PAGE_MARK.equals(s)) return "";
+        return t;
+    }
+
+    private static byte[] jpegBytes(Bitmap b) {
+        java.io.ByteArrayOutputStream bos = new java.io.ByteArrayOutputStream();
+        try {
+            b.compress(Bitmap.CompressFormat.JPEG, 85, bos);
+            return bos.toByteArray();
+        } catch (Throwable e) {
+            return null;
+        }
+    }
+
+    // ---------------------------------------------------------------- 章节
+
+    /** 一章攒着的正文；章名取自识别出的章节标题 */
+    private static final class Chap {
+        String title = "";
+        int startPage = 1;
+        final StringBuilder body = new StringBuilder();
+    }
+
+    private static Chap newChap(List<Chap> list) {
+        Chap c = new Chap();
+        list.add(c);
+        return c;
     }
 
     // ---------------------------------------------------------------- 段落
@@ -248,9 +407,19 @@ public class EpubExporter {
     private static void addPara(List<Object[]> out, float y, String txt) {
         String t = txt.trim();
         if (t.isEmpty()) return;
+        out.add(new Object[]{y, paraHtml(t), t});
+    }
+
+    /** 一行文字怎么摆：短行、不带标点的当小标题，其余成段 */
+    private static String paraHtml(String txt) {
+        String t = txt.trim();
         boolean head = t.length() <= 18 && !hasPunct(t);
-        if (head) out.add(new Object[]{y, "<h3>" + esc(t) + "</h3>"});
-        else out.add(new Object[]{y, "<p>" + esc(t) + "</p>"});
+        return head ? "<h3>" + esc(t) + "</h3>" : "<p>" + esc(t) + "</p>";
+    }
+
+    /** 一页的定位标记，保留页码方便对照原书 */
+    private static String pageMark(int pageNo) {
+        return "<p class=\"pg\">第 " + pageNo + " 页</p>";
     }
 
     private static boolean endsStrict(String s) {

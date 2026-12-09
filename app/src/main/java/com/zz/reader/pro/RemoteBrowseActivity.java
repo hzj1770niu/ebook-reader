@@ -135,7 +135,7 @@ public class RemoteBrowseActivity extends Activity {
                     }
                 }
             } catch (Throwable e) {
-                err = server.type == 0 ? SmbBrowser.reason(e) : String.valueOf(e.getMessage());
+                err = server.type == 0 ? SmbBrowser.reason(e) : WebDavBrowser.reason(e);
                 if (err == null || err.trim().isEmpty()) err = e.toString();
             }
             final String fErr = err;
@@ -179,7 +179,7 @@ public class RemoteBrowseActivity extends Activity {
                     WebDavBrowser.download(server, r.url, out);
                 }
             } catch (Throwable e) {
-                err = server.type == 0 ? SmbBrowser.reason(e) : String.valueOf(e.getMessage());
+                err = server.type == 0 ? SmbBrowser.reason(e) : WebDavBrowser.reason(e);
                 if (err == null || err.trim().isEmpty()) err = e.toString();
                 out = null;
             }

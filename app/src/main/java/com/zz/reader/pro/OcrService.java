@@ -54,20 +54,8 @@ public class OcrService extends Service {
         if (title == null || title.isEmpty()) title = "正在识别文字";
         Notification n = build(title);
         // 前台服务在部分系统版本上会被限制启动，失败时不让应用崩溃，任务照常在本进程内继续
-        try {
-            if (Build.VERSION.SDK_INT >= 29) {
-                startForeground(NOTIFY_ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
-            } else {
-                startForeground(NOTIFY_ID, n);
-            }
-        } catch (Throwable t) {
-            android.util.Log.w("BgService", "startForeground 失败", t);
-            try {
-                startForeground(NOTIFY_ID, n);
-            } catch (Throwable t2) {
-                android.util.Log.w("BgService", "startForeground 降级失败", t2);
-            }
-        }
+        SysCompat.startForeground(this, NOTIFY_ID, n,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
         acquireLock();
         // 被系统回收后按需重建，保证朗读不中断
         return START_STICKY;
@@ -75,12 +63,7 @@ public class OcrService extends Service {
 
     private Notification build(String title) {
         NotificationManager nm = (NotificationManager) getSystemService(NOTIFICATION_SERVICE);
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel ch = new NotificationChannel(CHANNEL, "文字识别",
-                    NotificationManager.IMPORTANCE_LOW);
-            ch.setDescription("文字识别在后台进行时显示");
-            nm.createNotificationChannel(ch);
-        }
+        SysCompat.channel(this, CHANNEL, "文字识别", NotificationManager.IMPORTANCE_LOW, false);
         Intent open = new Intent(this, MainActivity.class);
         open.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pi = PendingIntent.getActivity(this, 0, open,

@@ -10,6 +10,7 @@ import android.util.TypedValue;
 import android.view.View;
 import android.view.ViewGroup;
 import android.widget.AdapterView;
+import android.widget.ArrayAdapter;
 import android.widget.BaseAdapter;
 import android.widget.Button;
 import android.widget.CheckBox;
@@ -830,13 +831,33 @@ public class MainActivity extends Activity {
         }
         String[] labels = new String[servers.size()];
         for (int i = 0; i < servers.size(); i++) labels[i] = servers.get(i).label();
-        new AlertDialog.Builder(this)
-                .setTitle("网络书库")
-                .setItems(labels, (d, w) -> openServer(servers.get(w)))
+
+        ListView lv = new ListView(this);
+        lv.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_list_item_1, labels));
+
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("网络书库（长按可编辑）")
+                .setView(lv)
                 .setNeutralButton("添加", (d, w) -> addServer())
                 .setNegativeButton("删除", (d, w) -> removeServer(servers))
                 .setPositiveButton("关闭", null)
-                .show();
+                .create();
+        lv.setOnItemClickListener((a, v, pos, id) -> {
+            dlg.dismiss();
+            openServer(servers.get(pos));
+        });
+        lv.setOnItemLongClickListener((a, v, pos, id) -> {
+            dlg.dismiss();
+            editServer(servers, pos);
+            return true;
+        });
+        dlg.show();
+    }
+
+    private void editServer(final List<RemoteStore.Server> servers, final int index) {
+        RemoteStore.Server s = servers.get(index);
+        showServerForm(s, index);
     }
 
     private void removeServer(final List<RemoteStore.Server> servers) {
@@ -862,6 +883,11 @@ public class MainActivity extends Activity {
     }
 
     private void addServer() {
+        showServerForm(null, -1);
+    }
+
+    /** 添加与编辑共用一套表单：index 为 -1 时是新增，否则就地改掉原条目 */
+    private void showServerForm(RemoteStore.Server existing, final int index) {
         LinearLayout box = new LinearLayout(this);
         box.setOrientation(LinearLayout.VERTICAL);
         int pad = dp(16);
@@ -876,11 +902,10 @@ public class MainActivity extends Activity {
         dav.setText("WebDAV");
         rg.addView(smb);
         rg.addView(dav);
-        rg.check(1001);
         box.addView(rg);
 
         final EditText host = new EditText(this);
-        host.setHint("SMB：填机器地址，如 192.168.1.10；WebDAV：https://域名/目录");
+        host.setHint("SMB：地址/共享名，如 192.168.1.10/我的共享；WebDAV：https://域名/目录");
         host.setSingleLine(false);
         box.addView(host);
 
@@ -898,12 +923,21 @@ public class MainActivity extends Activity {
 
         TextView tip = new TextView(this);
         tip.setTextSize(13);
-        tip.setText("仅填机器地址时，进入后列出该机全部共享；也可填写 地址/共享名 直达。用户名与密码可留空，按匿名访问。WebDAV 需填写到目录。");
+        tip.setText("SMB 需写成 地址/共享名，例如 192.168.1.10/我的共享，共享名就是电脑上右键共享文件夹时看到的名称。用户名与密码可留空，按匿名访问。WebDAV 需填写到目录。");
         tip.setFocusable(true);
         box.addView(tip);
 
+        if (existing != null) {
+            rg.check(existing.type == 1 ? 1002 : 1001);
+            host.setText(existing.host);
+            user.setText(existing.user);
+            pass.setText(existing.pass);
+        } else {
+            rg.check(1001);
+        }
+
         new AlertDialog.Builder(this)
-                .setTitle("添加服务器")
+                .setTitle(existing == null ? "添加服务器" : "编辑服务器")
                 .setView(box)
                 .setPositiveButton("保存", (d, w) -> {
                     String h = host.getText().toString().trim();
@@ -916,7 +950,12 @@ public class MainActivity extends Activity {
                     s.host = h;
                     s.user = user.getText().toString().trim();
                     s.pass = pass.getText().toString();
-                    new RemoteStore(this).add(s);
+                    RemoteStore rs = new RemoteStore(this);
+                    if (index >= 0) {
+                        rs.update(index, s);
+                    } else {
+                        rs.add(s);
+                    }
                     openServer(s);
                 })
                 .setNegativeButton("取消", null)

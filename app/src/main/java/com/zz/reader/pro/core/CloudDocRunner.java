@@ -40,6 +40,43 @@ public class CloudDocRunner {
         return running;
     }
 
+    /** 已经落盘的页数：云端结果按 p数字.txt 写进识别缓存，数这个最准 */
+    public static int pagesDone(File ocrDir, int pageCount) {
+        if (ocrDir == null || !ocrDir.isDirectory()) return 0;
+        int n = 0;
+        for (int i = 1; i <= pageCount; i++) {
+            File f = new File(ocrDir, "p" + i + ".txt");
+            if (f.isFile() && f.length() > 0) n++;
+        }
+        return n;
+    }
+
+    /** 台账里还有没跑完的块（含上次中断后未继续的） */
+    public static boolean ledgerPending(File ocrDir) {
+        if (ocrDir == null) return false;
+        File f = new File(ocrDir, "cloud_task.json");
+        if (!f.isFile()) return false;
+        Ledger l = Ledger.load(f);
+        if (l.chunks.isEmpty()) return false;
+        for (Chunk c : l.chunks) {
+            if (!"done".equals(c.state)) return true;
+        }
+        return false;
+    }
+
+    /** 台账是否已经全部完成 */
+    public static boolean ledgerAllDone(File ocrDir) {
+        if (ocrDir == null) return false;
+        File f = new File(ocrDir, "cloud_task.json");
+        if (!f.isFile()) return false;
+        Ledger l = Ledger.load(f);
+        if (l.chunks.isEmpty()) return false;
+        for (Chunk c : l.chunks) {
+            if (!"done".equals(c.state)) return false;
+        }
+        return true;
+    }
+
     public static void run(final Context ctx, final File pdf, final File ocrDir, final int pageCount,
                            final String ak, final String sk, final Cb cb) {
         if (running) {

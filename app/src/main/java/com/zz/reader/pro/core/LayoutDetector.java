@@ -51,6 +51,11 @@ public class LayoutDetector {
         public float h() { return y1 - y0; }
     }
 
+    /** 置信度下限：低于此值的框不再参与版面组装 */
+    private static final float MIN_SCORE = 0.50f;
+    /** 置信度低于此值、宽度又超过页宽六成的框，当作误判的通栏丢掉 */
+    private static final float WIDE_LOW = 0.60f;
+
     private final OrtEnvironment env;
     private final OrtSession ses;
     private final String inName;
@@ -107,7 +112,7 @@ public class LayoutDetector {
                 float x1 = b[0], y1 = b[1], x2 = b[2], y2 = b[3];
                 float sc2 = b[4];
                 int cl = (int) b[5];
-                if (sc2 < 0.30f) continue;
+                if (sc2 < MIN_SCORE) continue;
                 Region g = new Region();
                 g.x0 = Math.max(0, (Math.min(x1, x2) - dx) * inv);
                 g.y0 = Math.max(0, (Math.min(y1, y2) - dy) * inv);
@@ -116,6 +121,8 @@ public class LayoutDetector {
                 g.score = sc2;
                 g.cls = cl;
                 if (g.x1 - g.x0 < 12 || g.y1 - g.y0 < 8) continue;
+                // 低分又特别宽的框多半是把两栏并成一块的假通栏，直接丢
+                if (sc2 < WIDE_LOW && g.x1 - g.x0 > w0 * 0.6f) continue;
                 out.add(g);
             }
             nms(out, 0.40f);

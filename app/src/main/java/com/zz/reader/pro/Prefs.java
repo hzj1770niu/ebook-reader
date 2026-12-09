@@ -80,6 +80,7 @@ public class Prefs {
         s.showProgressBar = sp.getBoolean("show_progress", true);
         s.ttsSpeed = sp.getInt("tts_speed", 100) / 100f;
         s.ocrProof = sp.getBoolean("ocr_proof", false);
+        s.skipImgText = sp.getBoolean("skip_img_text", true);
         s.bgSpeak = sp.getBoolean("bg_speak", true);
         s.bgOcr = sp.getBoolean("bg_ocr", true);
         return s;
@@ -108,6 +109,7 @@ public class Prefs {
                 .putBoolean("show_progress", s.showProgressBar)
                 .putInt("tts_speed", Math.round(s.ttsSpeed * 100))
                 .putBoolean("ocr_proof", s.ocrProof)
+                .putBoolean("skip_img_text", s.skipImgText)
                 .putBoolean("bg_speak", s.bgSpeak)
                 .putBoolean("bg_ocr", s.bgOcr)
                 .apply();
@@ -177,6 +179,45 @@ public class Prefs {
 
     public void setLayoutHint(boolean v) {
         sp.edit().putBoolean("layout_hint", v).apply();
+    }
+
+    /** 朗读所用语音引擎包名；空字符串表示跟随系统默认 */
+    public String ttsEngine() {
+        String v = sp.getString("tts_engine", "");
+        return v == null ? "" : v;
+    }
+
+    public void setTtsEngine(String pkg) {
+        sp.edit().putString("tts_engine", pkg == null ? "" : pkg).apply();
+    }
+
+    /** 在线语音（微软）：联网时优先使用，断网或失败自动回退系统语音 */
+    public boolean ttsOnline() {
+        return sp.getBoolean("tts_online", false);
+    }
+
+    public void setTtsOnline(boolean v) {
+        sp.edit().putBoolean("tts_online", v).apply();
+    }
+
+    /** 在线语音源：auto 微软优先、失败改用百度；ms 只用微软；bd 只用百度 */
+    public String ttsSource() {
+        String v = sp.getString("tts_source", "auto");
+        return v == null ? "auto" : v;
+    }
+
+    public void setTtsSource(String v) {
+        sp.edit().putString("tts_source", v).apply();
+    }
+
+    /** 在线语音音色 id；空字符串表示默认晓晓 */
+    public String ttsVoice() {
+        String v = sp.getString("tts_voice", "");
+        return v == null ? "" : v;
+    }
+
+    public void setTtsVoice(String id) {
+        sp.edit().putString("tts_voice", id == null ? "" : id).apply();
     }
 
     /** 书库排序：0 按最近打开，1 按名称，2 按加入先后 */

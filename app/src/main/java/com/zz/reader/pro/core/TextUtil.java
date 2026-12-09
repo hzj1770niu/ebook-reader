@@ -25,14 +25,41 @@ public final class TextUtil {
             Pattern.compile("^[卷章回节部篇]\\s?[〇零一二三四五六七八九十百千万两0-9０-９]{1,8}"
                     + "(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,32})?$"),
             // 序章、序言、序、楔子、引子、前言、后记、尾声、终章、大结局、番外一、外传、附录
+            // 以及不带数字的卷名：上卷、中卷、下卷
             Pattern.compile("^(序章|序言|序|楔子|引子|前言|后记|尾声|终章|大结局|番外[〇零一二三四五六七八九十0-9]*"
-                    + "|外传|附录)(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,32})?$"),
+                    + "|外传|附录|上卷|中卷|下卷)(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,32})?$"),
             // 整行被括号包住的标题：【第一章 开端】、（二）楔子、【尾声】
             Pattern.compile("^[【\\(（\\[][^。，！？；\\n]{1,32}[】\\)）\\]]$"),
-            // Chapter 1 / CHAPTER 12 A new start
-            Pattern.compile("^[Cc][Hh]apter\\s*[0-9]{1,4}(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,40})?$"),
-            Pattern.compile("^[Pp]art\\s*([0-9]{1,4}|[IVX]{1,6})(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,40})?$"),
-            Pattern.compile("^[Ss]ection\\s*[0-9]{1,4}(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,40})?$"),
+            // Chapter 1 / CHAPTER 12 A new start / Chapter IV
+            Pattern.compile("^[Cc][Hh]apter\\s*([0-9]{1,4}|[IVXLC]{1,8})"
+                    + "(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,40})?$"),
+            Pattern.compile("^[Pp]art\\s*([0-9]{1,4}|[IVXLC]{1,8})(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,40})?$"),
+            Pattern.compile("^[Ss]ection\\s*([0-9]{1,4}|[IVXLC]{1,8})(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,40})?$"),
+            // Episode 1 / Episode IV / EPISODE 12 归来
+            Pattern.compile("^[Ee][Pp]isode\\s*([0-9]{1,4}|[IVXLC]{1,8})"
+                    + "(\\s*[:：、．.]?\\s*[^。，！？；\\n]{0,40})?$"),
+    };
+
+    /**
+     * 桌面端公共分章规则（moxiang_toc.TXT_RULE）原样移植。
+     * 只作为新增的一档使用：命中才算，命中不了仍走上面的旧规则，
+     * 保证原来能切出来的章节一条都不会丢。
+     * 补齐旧规则缺的：自序、代序、引言、结语、跋，以及 Chapter 带中文数字的写法。
+     */
+    private static final String DESKTOP_TOC_RULE =
+            "^(?:第[0-9零一二三四五六七八九十百千两〇]+[章节節回卷部篇集话]"
+            + "|序章|序言|自序|代序|前言|引言|楔子|引子|尾声|终章|结语|后记|跋|番外"
+            + "|卷[0-9零一二三四五六七八九十]+|上卷|中卷|下卷"
+            + "|(?:CHAPTER|Chapter|chapter|EPISODE|Episode|episode|PART|Part|part)"
+            + "[ \\u3000\\t]+(?:[0-9０-９]+|[IVXLCivxlc]+|[零一二三四五六七八九十百]+))"
+            + "[ \\u3000\\t]*(?:[：:、·.．][ \\u3000\\t]*)?[^\\u3000]{0,30}$";
+
+    private static final Pattern DESKTOP_TOC = Pattern.compile(DESKTOP_TOC_RULE);
+
+    /** 不带序号的词头标题。这类词也常出现在正文句首，必须额外要求「词后无粘连」。 */
+    private static final String[] WORD_HEADS = {
+            "序章", "序言", "自序", "代序", "前言", "引言", "楔子",
+            "引子", "尾声", "终章", "结语", "后记", "跋", "番外"
     };
 
     private TextUtil() {
@@ -476,6 +503,55 @@ public final class TextUtil {
             if (rule.matcher(t).matches()) return true;
         }
         return false;
+    }
+
+    /**
+     * 跟桌面端一致的行规整：全角数字转半角、全角空格与不换行空格按空格处理、
+     * 多个空白合一、去首尾空白。不先规整，同一行在这边能命中、那边命中不了。
+     */
+    public static String normalizeLine(String line) {
+        if (line == null) return "";
+        String s = line.replace("\r", "").replace("\n", "")
+                .replace('\u00a0', ' ').replace('\u3000', ' ');
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c >= '０' && c <= '９') c = (char) ('0' + (c - '０'));
+            sb.append(c);
+        }
+        return sb.toString().replaceAll("[ \\t]+", " ").trim();
+    }
+
+    /**
+     * 桌面规则新增的那一档：只用来补「自序、代序、引言、结语、跋」这类旧规则不认的标题。
+     *
+     * 误判防护比桌面更严，原因是手机上没有人工核对环节：
+     * - 规整后超过 20 字不认（桌面允许 30 字），长句开头的「引言：……」一律挡住；
+     * - 整行含句末标点（。！？；）不认；
+     * - 以句末或停顿标点收尾不认。
+     * 这样只会漏掉极少数超长真标题，不会把正文段落切成一章。
+     */
+    public static boolean isDesktopExtraTitle(String line) {
+        String s = normalizeLine(line);
+        if (s.isEmpty() || s.length() > 20) return false;
+        if (s.indexOf('。') >= 0 || s.indexOf('！') >= 0 || s.indexOf('？') >= 0
+                || s.indexOf('；') >= 0 || s.indexOf('!') >= 0 || s.indexOf('?') >= 0
+                || s.indexOf(';') >= 0) return false;
+        char end = s.charAt(s.length() - 1);
+        if ("。，、；：,;:".indexOf(end) >= 0) return false;
+        if (!DESKTOP_TOC.matcher(s).matches()) return false;
+        // 「引言部分我就不多说了」这类正文句子，正则本身挡不住，要求词头后必须断开
+        for (String head : WORD_HEADS) {
+            if (s.startsWith(head)) {
+                String rest = s.substring(head.length());
+                if (rest.isEmpty()) return true;
+                char c = rest.charAt(0);
+                if (c == ' ' || "：:、·.．-—".indexOf(c) >= 0) return true;
+                if ("番外".equals(head) && rest.matches("[〇零一二三四五六七八九十0-9]{1,3}")) return true;
+                return false;
+            }
+        }
+        return true;
     }
 
     public static String cleanTitle(String s) {

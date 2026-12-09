@@ -31,6 +31,10 @@ public final class WatermarkFilter {
     /** 只针对短行；水印不会是一整段 */
     private static final int MAX_BONE = 30;
 
+    /** 页面上沿、下沿这一截里出现的纯数字才当页码，中间的一律当正文 */
+    private static final float EDGE_TOP = 0.10f;
+    private static final float EDGE_BOTTOM = 0.90f;
+
     /** 水印常见的字眼，命中就当它是水印 */
     private static final String[] MARKERS = {
             "微信", "威信", "薇信", "QQ", "qq", "群", "公众号", "制作", "整理", "扫描",
@@ -74,8 +78,9 @@ public final class WatermarkFilter {
             if (raw.isEmpty()) return false;
             String bone = boneOf(raw);
             if (bone.length() < 2) {
-                // 骨架化以后什么都不剩：页码、纯数字、纯符号，每页都变一个样，直接当页码
-                return digitsOnly(raw);
+                // 骨架化以后什么都不剩：页码、纯数字、纯符号。页码只出现在页面首尾，
+                // 正文中间的独立数字（年份、编号、诗句序号、表格里的数值）要留住。
+                return inPageEdge(top, h) && digitsOnly(raw);
             }
             if (bone.length() > MAX_BONE) return false;
 
@@ -105,6 +110,12 @@ public final class WatermarkFilter {
                 cleanOldPages(bone);
             }
             return true;
+        }
+
+        /** 这一行是不是贴在页面首尾：页眉页脚区，页码、文件刊头都在这两条带子里 */
+        private boolean inPageEdge(float top, float h) {
+            float bottom = top + (h > 0 ? h : 0);
+            return top <= pageH * EDGE_TOP || bottom >= pageH * EDGE_BOTTOM;
         }
 
         /** 存账本 */

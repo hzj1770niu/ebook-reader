@@ -139,6 +139,8 @@ public class ReaderActivity extends Activity {
     private static volatile boolean OCR_ACTIVE = false;
     private static volatile int OCR_TOTAL = 0;
     private static volatile int OCR_DONE = 0;
+    /** 上一次云端整本解析在本进程里是否处于"已完成待刷新" */
+    private boolean cloudWasActive = false;
     private static volatile boolean OCR_QUOTA_OUT = false;
     private long lastTouchSave = 0;
     private long lastSeek = 0;
@@ -151,6 +153,10 @@ public class ReaderActivity extends Activity {
 
         prefs = new Prefs(this);
         style = prefs.style();
+        // 这里只同步一个开关，不能因为识别组件加载失败就连打开书都失败：
+        // 个别机型上识别库的本地文件加载不了，提前触发类加载会直接闪退。
+        SysCompat.run("打开书-识别开关",
+                () -> com.zz.reader.pro.core.OcrEngine.skipFigureText = style.skipImgText);
         recent = new RecentStore(this);
         notesStore = new NotesStore(this);
         tts = new TtsPlayer(this);
@@ -257,6 +263,18 @@ public class ReaderActivity extends Activity {
             }
         });
 
+        bindTtsListener();
+
+        if (sourceUri == null) {
+            Toast.makeText(this, "没有收到要打开的文件", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        loadBook();
+    }
+
+    /** 朗读回调单独一处，换引擎重建实例后重新挂一次 */
+    private void bindTtsListener() {
         tts.setListener(new TtsPlayer.Listener() {
             @Override
             public void onReady(boolean ok, String message) {
@@ -288,7 +306,7 @@ public class ReaderActivity extends Activity {
                         speaking = false;
                         tts.stop();
                         updateSpeakButton();
-                        announce("已到尚未识别的页面，朗读已暂停");
+                        announce("已到未识别页面，朗读暂停");
                     }
                 }
             }
@@ -298,13 +316,6 @@ public class ReaderActivity extends Activity {
                 ui.post(ReaderActivity.this::onSpeakFinished);
             }
         });
-
-        if (sourceUri == null) {
-            Toast.makeText(this, "没有收到要打开的文件", Toast.LENGTH_LONG).show();
-            finish();
-            return;
-        }
-        loadBook();
     }
 
     private void bindTools() {
@@ -341,6 +352,22 @@ public class ReaderActivity extends Activity {
                     @Override
                     public void onCloudDoc() {
                         confirmCloudDoc();
+                    }
+
+                    @Override
+                    public void onTtsEngineChanged() {
+                        boolean wasSpeaking = speaking;
+                        try {
+                            tts.shutdown();
+                        } catch (Throwable ignore) {
+                        }
+                        tts = new TtsPlayer(ReaderActivity.this);
+                        bindTtsListener();
+                        updateSpeakButton();
+                        announce("语音引擎已切换为" + TtsEngines.currentLabel(ReaderActivity.this));
+                        if (wasSpeaking) {
+                            announce("朗读已暂停，可用朗读按钮重新开始");
+                        }
                     }
                 }));
         findViewById(R.id.btnOcrStatus).setOnClickListener(v -> showOcrStatus());
@@ -556,6 +583,7 @@ public class ReaderActivity extends Activity {
         forceLocalWhole = false;
         final java.io.File pdf = new java.io.File(b.pdfPath);
         Thread t = new Thread(() -> {
+          try {
             com.zz.reader.pro.core.OcrEngine o = null;
             String fail = null;
             try {
@@ -568,7 +596,7 @@ public class ReaderActivity extends Activity {
                 synchronized (OCR_RUNNING) { OCR_RUNNING.remove(ocrKey); }
                 OcrService.stop(ReaderActivity.this);
                 OCR_ACTIVE = false;
-                ui.post(() -> announce("本地识别启动失败：" + f));
+                ui.post(() -> showNote("本地识别引擎未能启动：" + f));
                 return;
             }
             final int total = b.pdfPageCount;
@@ -748,6 +776,19 @@ public class ReaderActivity extends Activity {
                     ui.postDelayed(this::doExportWholeText, 800);
                 }
             });
+          } catch (Throwable e) {
+            // 线程静默死亡会让 ocrStarted 一直是 true，页面永远停在排队提示，且再也不会重试
+            final String msg = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
+            com.zz.reader.pro.core.OcrEngine.lastError = msg;
+            ui.post(() -> showNote("识别异常停止：" + msg));
+          } finally {
+            OCR_ACTIVE = false;
+            ocrStarted = false;
+            synchronized (OCR_RUNNING) { OCR_RUNNING.remove(ocrKey); }
+            OCR_CANCEL.remove(ocrKey);
+            OcrService.stop(ReaderActivity.this);
+            ui.post(this::updateOcrStatusButton);
+          }
         }, "reader-ocr");
         t.setPriority(Thread.MIN_PRIORITY);
         OCR_THREAD = t;
@@ -933,6 +974,8 @@ public class ReaderActivity extends Activity {
 
     private void onStyleChanged() {
         prefs.save(style);
+        SysCompat.run("改设置-识别开关",
+                () -> com.zz.reader.pro.core.OcrEngine.skipFigureText = style.skipImgText);
         applyTheme();
         buildLayout(true);
     }
@@ -1719,6 +1762,11 @@ public class ReaderActivity extends Activity {
         final Book bk = book;
         if (bk == null || bk.pdfPath == null) return;
         final Prefs q = new Prefs(this);
+        cloudWasActive = true;
+        OCR_ACTIVE = true;
+        OCR_TOTAL = bk.pdfPageCount;
+        OCR_DONE = com.zz.reader.pro.core.CloudDocRunner.pagesDone(bk.ocrDir, bk.pdfPageCount);
+        updateOcrStatusButton();
         com.zz.reader.pro.core.CloudDocRunner.run(this, new java.io.File(bk.pdfPath), bk.ocrDir,
                 bk.pdfPageCount, q.onlineAk(), q.onlineSk(),
                 new com.zz.reader.pro.core.CloudDocRunner.Cb() {
@@ -1728,13 +1776,29 @@ public class ReaderActivity extends Activity {
 
                     @Override public void done(int pagesDone, int files) {
                         ui.post(() -> {
+                            cloudWasActive = false;
+                            if (!ocrStarted) {
+                                OCR_ACTIVE = false;
+                                OCR_DONE = OCR_TOTAL;
+                            }
                             refreshFromCloudCache();
+                            updateOcrStatusButton();
                             announce("云端解析完成，已保存 " + pagesDone + " 页");
                         });
                     }
 
                     @Override public void fail(String s) {
-                        ui.post(() -> announce("云端解析中断：" + s + "；下次打开可继续"));
+                        ui.post(() -> {
+                            if (!com.zz.reader.pro.core.CloudDocRunner.ledgerPending(bk.ocrDir)) {
+                                cloudWasActive = false;
+                                if (!ocrStarted) {
+                                    OCR_ACTIVE = false;
+                                    OCR_DONE = OCR_TOTAL;
+                                }
+                                updateOcrStatusButton();
+                            }
+                            announce("云端解析中断：" + s + "；下次打开可继续");
+                        });
                     }
                 });
     }
@@ -1876,6 +1940,45 @@ public class ReaderActivity extends Activity {
         }).start();
     }
 
+    /**
+     * 回到前台时把云端整本解析的状态重新对上号：
+     * 任务还在跑、或台账里还有没跑完的块，就把识别状态图标和页数恢复出来；
+     * 任务已经结束，就把云端结果补进正文并报一声，避免"页面已经识别完、界面仍停在旧状态"。
+     */
+    private void syncCloudStatus() {
+        try {
+            Book bk = book;
+            if (bk == null || bk.ocrDir == null || bk.pdfPath == null) return;
+            boolean running = com.zz.reader.pro.core.CloudDocRunner.isRunning();
+            boolean pending = com.zz.reader.pro.core.CloudDocRunner.ledgerPending(bk.ocrDir);
+            int done = com.zz.reader.pro.core.CloudDocRunner.pagesDone(bk.ocrDir, bk.pdfPageCount);
+            if (running || pending) {
+                cloudWasActive = true;
+                OCR_TOTAL = bk.pdfPageCount;
+                OCR_DONE = Math.max(done, OCR_DONE);
+                OCR_ACTIVE = true;
+                updateOcrStatusButton();
+                return;
+            }
+            boolean allDone = com.zz.reader.pro.core.CloudDocRunner.ledgerAllDone(bk.ocrDir);
+            if (cloudWasActive || allDone) {
+                boolean was = cloudWasActive;
+                cloudWasActive = false;
+                refreshFromCloudCache();
+                if (!ocrStarted) {
+                    OCR_ACTIVE = false;
+                    OCR_DONE = OCR_TOTAL;
+                }
+                updateOcrStatusButton();
+                if (was && done > 0) {
+                    final int d0 = done;
+                    ui.postDelayed(() -> announce("云端解析已完成，已保存 " + d0 + " 页"), 1200);
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+    }
+
     private void updateOcrStatusButton() {
         View b = findViewById(R.id.btnOcrStatus);
         if (b == null) return;
@@ -1886,8 +1989,10 @@ public class ReaderActivity extends Activity {
     private void showOcrStatus() {
         int total = OCR_TOTAL;
         int done = Math.min(OCR_DONE, total);
+        boolean cloud = com.zz.reader.pro.core.CloudDocRunner.isRunning();
         String msg = OCR_ACTIVE
-                ? "共 " + total + " 页，已识别 " + done + " 页，剩余 " + Math.max(0, total - done) + " 页。"
+                ? (cloud ? "云端整本解析进行中：" : "")
+                + "共 " + total + " 页，已识别 " + done + " 页，剩余 " + Math.max(0, total - done) + " 页。"
                 : "当前没有正在进行的识别任务。";
         if (OCR_QUOTA_OUT) msg += "本月在线识别次数已用完，已改用本地识别。";
         new AlertDialog.Builder(this)
@@ -1923,7 +2028,7 @@ public class ReaderActivity extends Activity {
         updateOcrStatusButton();
         btnSpeak.setText(speaking ? "暂停" : "朗读");
         btnSpeak.setContentDescription(speaking
-                ? "暂停朗读" : "从当前页开始朗读，会一直读到书末");
+                ? "暂停朗读" : "自当前页起连续朗读，直至全书结尾");
         int nav = speakSession ? View.VISIBLE : View.GONE;
         btnSpeakPrev.setVisibility(nav);
         btnSpeakNext.setVisibility(nav);
@@ -2224,12 +2329,12 @@ public class ReaderActivity extends Activity {
     private void askEpubImages() {
         new AlertDialog.Builder(this)
                 .setTitle("导出成带插图的 EPUB")
-                .setMessage("将逐页重新识别本书，并把页上的插图裁切后插入对应段落之后。"
-                        + "页数较多时需要较长时间，过程中可以取消。"
+                .setMessage("逐页重新识别本书，并将页内插图裁切后插入对应段落之后。"
+                        + "页数较多时耗时较长，过程中可取消。"
                         + "导出期间锁屏后仍继续识别；若系统限制后台运行，请关闭本应用的电池优化。"
-                        + "完成时会给出确认提示，跳过页与未识别出文字的页会逐一点名。")
-                .setPositiveButton("精导（准确，较慢）", (d, w) -> pickEpubTarget(false, true))
-                .setNeutralButton("快导（快速，略差）", (d, w) -> pickEpubTarget(true, true))
+                        + "完成后给出提示，未识别出文字的页面与跳过页面将逐页列出。")
+                .setPositiveButton("精确导出（准确优先）", (d, w) -> pickEpubTarget(false, true))
+                .setNeutralButton("快速导出（速度优先）", (d, w) -> pickEpubTarget(true, true))
                 .setNegativeButton("取消", null)
                 .show();
     }
@@ -2423,8 +2528,10 @@ public class ReaderActivity extends Activity {
         final int pending = pendingPageCount();
         if (pending > 0) {
             pendingTextExport = true;
-            if (!ocrStarted) startOcrWorker();
-            announce("本书还有 " + pending + " 页未识别，将先完成全书识别，识别结束后自动导出");
+            // 之前那轮识别可能已停止或异常结束，此时只置标志会永远等不到导出，
+            // 表现为点完没有任何反应。这里按实际运行状态判断，必要时重启。
+            if (!ocrStarted || !OCR_RUNNING.contains(book.pdfPath)) startOcrWorker();
+            showNote("本书还有 " + pending + " 页未识别，先完成全书识别，结束后自动导出");
             return;
         }
         doExportWholeText();
@@ -2455,7 +2562,7 @@ public class ReaderActivity extends Activity {
         if (book == null) return;
         if (pendingPageCount() > 0) {
             pendingTextExport = false;
-            announce("仍有页面未识别完成，导出已取消，请待识别完成后再导出");
+            showNote("仍有页面未识别完成，导出已取消，请待识别完成后再导出");
             return;
         }
         StringBuilder sb = new StringBuilder();
@@ -2487,7 +2594,7 @@ public class ReaderActivity extends Activity {
             if (body.length() > 0 && !body.toString().endsWith("\n\n")) body.append("\n");
         }
         if (blocks == 0 || body.length() == 0) {
-            announce("没有可导出的文字");
+            showNote("没有可导出的文字：这本书的页面尚未识别出正文");
             return;
         }
         sb.append(body.toString().trim()).append("\n");
@@ -2500,9 +2607,11 @@ public class ReaderActivity extends Activity {
             it.addCategory(android.content.Intent.CATEGORY_OPENABLE);
             it.setType("text/plain");
             it.putExtra(android.content.Intent.EXTRA_TITLE, safe + ".txt");
+            showNote("即将打开保存界面，文件名已预填 " + safe + ".txt；选定后自动写入");
             startActivityForResult(it, REQ_EXPORT_TEXT);
         } catch (Throwable e) {
-            announce("无法打开保存界面");
+            showNote("无法打开保存界面：" + (e.getMessage() == null
+                    ? e.getClass().getSimpleName() : e.getMessage()));
         }
     }
 
@@ -2541,7 +2650,11 @@ public class ReaderActivity extends Activity {
             return;
         }
         if (req != REQ_EXPORT_TEXT) return;
-        if (res != RESULT_OK || data == null || data.getData() == null) return;
+        if (res != RESULT_OK || data == null || data.getData() == null) {
+            pendingExportText = null;
+            announce("已取消导出，未生成文件");
+            return;
+        }
         String text = pendingExportText;
         pendingExportText = null;
         if (text == null) return;
@@ -2552,7 +2665,73 @@ public class ReaderActivity extends Activity {
             announce("保存失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
             return;
         }
-        announce("已导出，共 " + text.length() + " 字");
+        afterTextExport(data.getData(), text);
+    }
+
+    /** 写完 TXT 后交代清楚存到哪、下一步能做什么，不再只回一句"已导出" */
+    private void afterTextExport(android.net.Uri uri, String text) {
+        String name = displayNameOf(uri);
+        if (name == null || name.trim().isEmpty()) name = "导出文件.txt";
+        String where = locationOf(uri);
+        String chars = "共 " + text.length() + " 字";
+        announce("导出完成，" + name + "，" + where + "，" + chars);
+        final android.net.Uri u = uri;
+        final String n = name;
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("导出完成")
+                .setMessage("文件：" + name + "\n保存位置：" + where + "\n" + chars
+                        + "\n可在系统文件管理里按上述位置找到；也可点「分享」发送到其他应用。")
+                .setPositiveButton("确定", null)
+                .setNeutralButton("分享", (d, w) -> shareTextFile(u, n))
+                .create();
+        dlg.show();
+    }
+
+    private void shareTextFile(android.net.Uri uri, String name) {
+        try {
+            android.content.Intent it = new android.content.Intent(android.content.Intent.ACTION_SEND);
+            it.setType("text/plain");
+            it.putExtra(android.content.Intent.EXTRA_STREAM, uri);
+            it.addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            startActivity(android.content.Intent.createChooser(it, "分享 " + name));
+        } catch (Throwable e) {
+            announce("没有可用于分享的应用");
+        }
+    }
+
+    private String displayNameOf(android.net.Uri uri) {
+        android.database.Cursor c = null;
+        try {
+            c = getContentResolver().query(uri,
+                    new String[]{"_display_name"}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                String v = c.getString(0);
+                if (v != null) return v;
+            }
+        } catch (Throwable ignore) {
+        } finally {
+            try { if (c != null) c.close(); } catch (Throwable ignore) {}
+        }
+        return null;
+    }
+
+    /** 把系统文件选择器返回的地址翻成人能听懂的存放位置 */
+    private String locationOf(android.net.Uri uri) {
+        try {
+            String id = android.provider.DocumentsContract.getDocumentId(uri);
+            if (id != null && !id.isEmpty()) {
+                int colon = id.indexOf(':');
+                String root = colon > 0 ? id.substring(0, colon) : "primary";
+                String rest = colon > 0 ? id.substring(colon + 1) : id;
+                int slash = rest.lastIndexOf('/');
+                String dir = slash > 0 ? rest.substring(0, slash) : "";
+                String rootName = root.equals("primary") ? "内部存储" : root;
+                if (dir.isEmpty()) return rootName;
+                return rootName + " / " + dir;
+            }
+        } catch (Throwable ignore) {
+        }
+        return "本次选择的位置";
     }
 
     private void nextPage() {
@@ -2646,40 +2825,40 @@ public class ReaderActivity extends Activity {
                 info.setScrollable(true);
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_FORWARD);
                 info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_BACKWARD);
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020001, "上一页"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020002, "下一页"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020003, "从这里朗读到书末"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020004, "停止朗读"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020005, "打开阅读工具栏"));
-                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(0x00020006, "收起工具栏"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(A11y.PAGE_PREV, "上一页"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(A11y.PAGE_NEXT, "下一页"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(A11y.SPEAK_FROM_HERE, "自当前位置朗读至全书结尾"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(A11y.SPEAK_STOP, "停止朗读"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(A11y.SHOW_TOOLS, "打开阅读工具栏"));
+                info.addAction(new AccessibilityNodeInfo.AccessibilityAction(A11y.HIDE_TOOLS, "收起工具栏"));
             }
 
             @Override
             public boolean performAccessibilityAction(View host, int action, Bundle args) {
-                if (action == 0x00020003) {
+                if (action == A11y.SPEAK_FROM_HERE) {
                     ui.post(() -> {
                         if (speaking) stopSpeak();
                         startSpeak(flowActive() ? currentPageSentenceStart() : 0, true);
                     });
                     return true;
                 }
-                if (action == 0x00020004) {
+                if (action == A11y.SPEAK_STOP) {
                     ui.post(ReaderActivity.this::stopSpeak);
                     return true;
                 }
-                if (action == 0x00020005) {
+                if (action == A11y.SHOW_TOOLS) {
                     ui.post(() -> setBarVisible(true));
                     return true;
                 }
-                if (action == 0x00020006) {
+                if (action == A11y.HIDE_TOOLS) {
                     ui.post(() -> setBarVisible(false));
                     return true;
                 }
-                if (action == 0x00020002 || action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
+                if (action == A11y.PAGE_NEXT || action == AccessibilityNodeInfo.ACTION_SCROLL_FORWARD) {
                     ui.post(ReaderActivity.this::nextPage);
                     return true;
                 }
-                if (action == 0x00020001 || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
+                if (action == A11y.PAGE_PREV || action == AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD) {
                     ui.post(ReaderActivity.this::prevPage);
                     return true;
                 }
@@ -3455,6 +3634,8 @@ public class ReaderActivity extends Activity {
                 return false;
             }
             int from = currentPara();
+            chainLastStart = -1;
+            chainLastEnd = -1;
             speakParagraphAt(from, 1, cont);
             return false;
         }
@@ -3648,6 +3829,9 @@ public class ReaderActivity extends Activity {
     private boolean paraChain = false;
     private int paraCursor = -1;
     private int paraCursorEnd = -1;
+    /** 上一次按段连读读的那一组，用来拦住"读完又回到同一段"的重复 */
+    private int chainLastStart = -1;
+    private int chainLastEnd = -1;
 
     /**
      * 按段朗读：以"段"为朗读单位，整段原文一次交给语音引擎，读完由 onSpeakFinished 接下一段。
@@ -3660,7 +3844,20 @@ public class ReaderActivity extends Activity {
             return;
         }
         int total = engine.paraCount();
+        if (total <= 0) return;
         if (dir == 0) dir = 1;
+        // 连读越过了全书最后一段：以前这里把越界起点夹回最后一段，
+        // 结果最后一段被一遍遍重复朗读，永远停不下来
+        if (dir > 0 && from >= total) {
+            continuous = false;
+            paraChain = false;
+            speaking = false;
+            chainLastStart = -1;
+            chainLastEnd = -1;
+            updateSpeakButton();
+            announce("已到全书结尾");
+            return;
+        }
         int p;
         if (dir < 0) {
             p = previousGroupStart(Math.max(0, Math.min(total - 1, from)));
@@ -3682,6 +3879,19 @@ public class ReaderActivity extends Activity {
             announce(dir >= 0 ? "已到全书最后一段" : "已到全书第一段");
             return;
         }
+        // 连读又回到刚刚念完的那一组：说明已经走到头，停下并说明，不再重复
+        if (cont && p == chainLastStart && end == chainLastEnd) {
+            continuous = false;
+            paraChain = false;
+            speaking = false;
+            chainLastStart = -1;
+            chainLastEnd = -1;
+            updateSpeakButton();
+            announce("已到全书结尾");
+            return;
+        }
+        chainLastStart = cont ? p : -1;
+        chainLastEnd = cont ? end : -1;
         int page = pageIndexOfPara(p);
         if (page < 0) return;
         if (pagePending(page)) {
@@ -3867,7 +4077,7 @@ public class ReaderActivity extends Activity {
                 }
             } else {
                 continuous = false;
-                announce("已到全书末尾");
+                announce("已到全书结尾");
             }
             return;
         }
@@ -3890,7 +4100,7 @@ public class ReaderActivity extends Activity {
             continuous = false;
             speaking = false;
             updateSpeakButton();
-            if (was) announce("已到全书末尾");
+            if (was) announce("已到全书结尾");
         }
     }
 
@@ -3921,6 +4131,7 @@ public class ReaderActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        syncCloudStatus();
         maybeShowEpubResult();
         if (book != null && book.needsOcr && !ocrStarted) {
             startOcrWorker();
@@ -3971,6 +4182,18 @@ public class ReaderActivity extends Activity {
         SpeakService.stop(this);
         if (tts != null) tts.shutdown();
         if (imageStore != null) imageStore.clearMemory();
+    }
+
+    /** 提示同时走屏幕与无障碍播报：只 announce 的话，未开读屏时屏幕上什么都看不到，
+     *  用户会以为按钮没响应。 */
+    private void showNote(String text) {
+        if (text == null || text.isEmpty()) return;
+        try {
+            android.widget.Toast.makeText(this, text,
+                    android.widget.Toast.LENGTH_LONG).show();
+        } catch (Throwable ignore) {
+        }
+        announce(text);
     }
 
     private void announce(String text) {

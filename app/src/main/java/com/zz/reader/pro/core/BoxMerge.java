@@ -18,6 +18,11 @@ public final class BoxMerge {
      * @return 每个框所属组的代表下标（组内最小的那个），没合并的就是自己
      */
     public static int[] merge(float[] cx, float[] cy, float[] w, float[] h) {
+        return merge(cx, cy, w, h, 1.15f);
+    }
+
+    /** gapFactor 是横向合并的容忍倍数：横向间隙不超过行高乘它，就算同一行的一部分 */
+    public static int[] merge(float[] cx, float[] cy, float[] w, float[] h, float gapFactor) {
         int n = cx.length;
         int[] leader = new int[n];
         boolean[] used = new boolean[n];
@@ -48,7 +53,7 @@ public final class BoxMerge {
                     if (oy / minH < 0.55f) continue;
                     float gap = Math.max(x0[j] - x1[i], x0[i] - x1[j]);
                     float ref = Math.max(y1[i] - y0[i], y1[j] - y0[j]);
-                    if (gap > ref * 1.15f) continue;
+                    if (gap > ref * gapFactor) continue;
                     // 并到 i 上，j 作废
                     x0[i] = Math.min(x0[i], x0[j]);
                     x1[i] = Math.max(x1[i], x1[j]);

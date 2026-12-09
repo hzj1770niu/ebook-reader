@@ -38,9 +38,9 @@ public class HtmlOrigActivity extends Activity {
     private Button btnShowBars;
     private TextToSpeech tts;
     private boolean ttsReady;
-    private static final int ACT_SPEAK = 2001;
-    private static final int ACT_NEXT = 2002;
-    private static final int ACT_PREV = 2003;
+    private static final int ACT_SPEAK = A11y.PLANE_SPEAK;
+    private static final int ACT_NEXT = A11y.PLANE_NEXT;
+    private static final int ACT_PREV = A11y.PLANE_PREV;
     private String[] pages = new String[0];
     private String rootDir = "";
     private int index = 0;
@@ -147,7 +147,7 @@ public class HtmlOrigActivity extends Activity {
         root.addView(btnShowBars, sp);
 
         setContentView(root);
-        tts = new TextToSpeech(this, status -> {
+        tts = TtsEngines.create(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 try { tts.setLanguage(Locale.CHINA); } catch (Throwable ignore) {}
                 ttsReady = true;

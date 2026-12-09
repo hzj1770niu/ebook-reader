@@ -42,6 +42,8 @@ public class PageStyle {
     public boolean ocrProof = false;
     public boolean bgSpeak = true;
     public boolean bgOcr = true;
+    /** 跳过图片内文字：网页截图、软件界面、整版广告里的零碎文字不进正文 */
+    public boolean skipImgText = true;
 
     /** 复制一份同样式的快照，设置面板点"取消"时用来自个还原 */
     public void copyFrom(PageStyle o) {
@@ -68,6 +70,7 @@ public class PageStyle {
         ocrProof = o.ocrProof;
         bgSpeak = o.bgSpeak;
         bgOcr = o.bgOcr;
+        skipImgText = o.skipImgText;
     }
 
     public PageStyle copy() {

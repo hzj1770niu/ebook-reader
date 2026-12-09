@@ -88,6 +88,10 @@ public class OcrEngine {
     private String recFastInput;
     private boolean recFastTried;
     private final String[] keys;
+    /** 主模型是不是 v6：v6 需要整行上下文，行内碎框要合并得更狠 */
+    private boolean v6;
+    /** 快导模型配的那份字典；与主模型的字典项数不同，解码必须各用各的 */
+    private String[] keysFast;
 
     private String openPath;
     private ParcelFileDescriptor openFd;
@@ -96,6 +100,11 @@ public class OcrEngine {
     private OcrEngine() throws Exception {
         Context c = AppCtx.get();
         if (c == null) throw new Exception("没有应用上下文");
+        // 开关在真正创建识别引擎时从设置里取，打开书籍时不必提前加载本类
+        try {
+            skipFigureText = new com.zz.reader.pro.Prefs(c).style().skipImgText;
+        } catch (Throwable ignore) {
+        }
         env = OrtEnvironment.getEnvironment();
         // 用上多核：按本机核数开线程，四核以上封顶六路，兼顾速度与发热
         int cores = Runtime.getRuntime().availableProcessors();
@@ -105,22 +114,30 @@ public class OcrEngine {
         opts.setInterOpNumThreads(1);
         det = env.createSession(ModelAssets.prepare(c, "ocr/det5.onnx", "det5.onnx").getAbsolutePath(), opts);
         cls = env.createSession(ModelAssets.prepare(c, "ocr/cls.onnx", "cls.onnx").getAbsolutePath(), opts);
-        // 识别用 server 版模型：同尺寸输入，认得更准，体积大一些但字错得少
+        // 识别用 server 版模型：同尺寸输入，认得更准，体积大一些但字错得少。
+        // v6 small 在真机上会把碎框凑成单字、整页判空，已弃用，不再进入这条主链。
         OrtSession recBig = null;
+        Throwable bigFail = null;
         try {
             recBig = env.createSession(
                     ModelAssets.prepare(c, "ocr/rec_server.onnx", "rec_server.onnx").getAbsolutePath(), opts);
-        } catch (Throwable ignore) {
+        } catch (Throwable e) {
+            bigFail = e;
             recBig = null;
         }
         if (recBig == null) {
             recBig = env.createSession(ModelAssets.prepare(c, "ocr/rec5.onnx", "rec5.onnx").getAbsolutePath(), opts);
+            lastError = "大号识别模型未能加载，已退回小号模型："
+                    + (bigFail == null ? "资产缺失"
+                    : (bigFail.getMessage() == null ? bigFail.getClass().getSimpleName() : bigFail.getMessage()));
         }
         rec = recBig;
+        String keyName = "ocr/keys5.txt";
+        v6 = false;
         detInput = det.getInputNames().iterator().next();
         clsInput = cls.getInputNames().iterator().next();
         recInput = rec.getInputNames().iterator().next();
-        keys = readKeys(c);
+        keys = readKeys(c, keyName);
     }
 
     public boolean isReady() {
@@ -173,6 +190,7 @@ public class OcrEngine {
             recFast = env.createSession(
                     ModelAssets.prepare(c, "ocr/rec5.onnx", "rec5.onnx").getAbsolutePath(), opts);
             recFastInput = recFast.getInputNames().iterator().next();
+            keysFast = readKeys(c, "ocr/keys5.txt");
         } catch (Throwable t) {
             recFast = null;
         }
@@ -190,7 +208,7 @@ public class OcrEngine {
             File dir = new File(c.getFilesDir(), "models");
             long det = len(new File(dir, "det5.onnx"));
             long lay = len(new File(dir, "layout.onnx"));
-            long rec = len(new File(dir, fast ? "rec5.onnx" : "rec_server.onnx"));
+            long rec = len(new File(dir, fast ? "rec5.onnx" : "rec6.onnx"));
             return "v" + (fast ? "f" : "s") + "-" + det + "-" + lay + "-" + rec;
         } catch (Throwable e) {
             return "v" + (fast ? "f" : "s");
@@ -349,13 +367,21 @@ public class OcrEngine {
             }
             if (regions != null && regions.size() >= 2) {
                 // 页面最上、最下那一条里的窄区块，按页眉页脚处理，不参与阅读顺序
+                // 页眉页码按"行高中位数"判，不再拿整页高度比例：
+                // 扫描页页边距大、页面有倾斜时，页眉会落到 6% 以下，旧判据完全漏掉。
                 java.util.Iterator<LayoutDetector.Region> it = regions.iterator();
+                float medianH = medianHeight(regions);
+                if (medianH <= 0) medianH = work.getHeight() * 0.02f;
                 while (it.hasNext()) {
                     LayoutDetector.Region r = it.next();
                     float h = r.y1 - r.y0;
-                    boolean top = r.y0 <= work.getHeight() * 0.06f;
-                    boolean bottom = r.y1 >= work.getHeight() * 0.94f;
-                    if ((top || bottom) && h < work.getHeight() * 0.10f) it.remove();
+                    boolean top = r.y0 <= work.getHeight() * 0.10f;
+                    boolean bottom = r.y1 >= work.getHeight() * 0.90f;
+                    if ((top || bottom) && h <= medianH * 1.35f) it.remove();
+                }
+                if (regions.size() < 2) {
+                    // 删得只剩一条，说明整页就一个区块，恢复原样交给后面的通用流程
+                    regions = new java.util.ArrayList<LayoutDetector.Region>();
                 }
                 try {
                     SelfCheck.report("第 " + pageNo + " 页：版面模型检出 " + regions.size()
@@ -591,6 +617,7 @@ public class OcrEngine {
                 for (int i = 0; i < n; i++) byBlock.add(new ArrayList<Integer>());
                 for (int i = 0; i < boxes.size(); i++) {
                     Box b = boxes.get(i);
+                    if (inFigure(regions, b, pageW, work.getHeight())) continue;   // 图片里的字不算正文
                     int best = -1;
                     float bestArea = Float.MAX_VALUE;
                     for (int k = 0; k < n; k++) {
@@ -841,7 +868,7 @@ public class OcrEngine {
                 for (Box b : ls) {
                     String t = null;
                     try {
-                        t = recognizeBoxWith(work, b, sess, inName);
+                        t = recognizeBoxWith(work, b, sess, inName, sess == recFast ? keysFast : keys);
                     } catch (Throwable e) {
                         lastError = e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage();
                     }
@@ -870,6 +897,29 @@ public class OcrEngine {
         }
     }
 
+    /** 同一行里两段文字直接相接时，若两侧都是西文字符，补一个空格；
+     *  中文之间不补，避免"你好 世界"。 */
+    private static boolean needSpace(StringBuilder out, String next) {
+        if (out.length() == 0 || next.isEmpty()) return false;
+        char a = out.charAt(out.length() - 1);
+        char b = next.charAt(0);
+        if (a == ' ' || b == ' ') return false;
+        return isWordChar(a) && isWordChar(b);
+    }
+
+    private static boolean isWordChar(char c) {
+        return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+    }
+
+    private static float medianHeight(java.util.List<LayoutDetector.Region> rs) {
+        int n = rs.size();
+        if (n == 0) return 0;
+        float[] hs = new float[n];
+        for (int i = 0; i < n; i++) hs[i] = rs.get(i).y1 - rs.get(i).y0;
+        java.util.Arrays.sort(hs);
+        return hs[n / 2];
+    }
+
     private String assembleByLayout(Bitmap work, List<Box> rows, List<LayoutDetector.Region> regions,
                                     WatermarkFilter.Session wm) {
         int pageW = work.getWidth();
@@ -882,9 +932,11 @@ public class OcrEngine {
 
         List<List<Box>> byBlock = new ArrayList<>();
         for (int i = 0; i < n; i++) byBlock.add(new ArrayList<Box>());
+        int skipped = 0;
 
         // 每一行归到它落在的那个区块；落在区块外就归最近的区块，但太远的不归
         for (Box b : rows) {
+            if (inFigure(regions, b, pageW, work.getHeight())) { skipped++; continue; }   // 图片里的字不算正文
             int best = -1;
             float bestArea = Float.MAX_VALUE;
             for (int i = 0; i < n; i++) {
@@ -964,12 +1016,17 @@ public class OcrEngine {
                 float y0 = b.cy - b.h / 2f;
                 if (bi != lastBlk && has) {
                     float ox = Math.min(lastX1, b.cx + b.w / 2f) - Math.max(lastX0, b.cx - b.w / 2f);
-                    boolean disjoint = ox < 0.3f * Math.min(lastX1 - lastX0, b.w);
+                    float minW = Math.min(lastX1 - lastX0, b.w);
+                    boolean disjoint = ox < 0.3f * minW;
                     boolean jump = (y0 - lastY) > lastH * 1.5f;
-                    if (endsSentence(out) || jump || disjoint) out.append('\n');
+                    if (endsSentence(out) || jump || disjoint) {
+                        // 同一栏、上一句还没收尾、间距又不大：只是版面模型把一段切成了几块，接回整段
+                        if (!continuesBlock(out, t, ox > 0.55f * minW, y0 - lastY, lastH)) out.append('\n');
+                    }
                 } else if (bi == lastBlk && has) {
                     if ((y0 - lastY) > lastH * 1.15f) out.append('\n');
                 }
+                if (has && needSpace(out, t)) out.append(' ');
                 out.append(t);
                 has = true;
                 lastBlk = bi;
@@ -977,6 +1034,15 @@ public class OcrEngine {
                 lastH = Math.max(12, b.h);
                 lastX0 = b.cx - b.w / 2f;
                 lastX1 = b.cx + b.w / 2f;
+            }
+        }
+        // 整页几乎都被当成图片，正文所剩无几：说明这一页的版式判定偏了，退回不过滤再认一遍
+        if (skipped >= 5 && out.toString().trim().length() < 25 && skipFigureText) {
+            try {
+                skipFigureText = false;
+                return assembleByLayout(work, rows, regions, wm);
+            } finally {
+                skipFigureText = true;
             }
         }
         if (empty > 0 && out.length() > 0) lastError = "这页有 " + empty + " 处未识别出文字";
@@ -1025,6 +1091,24 @@ public class OcrEngine {
         if (x1 <= x0 || y1 <= y0) return 0f;
         float in = (x1 - x0) * (y1 - y0);
         return in / (a.w() * a.h() + b.w() * b.h() - in);
+    }
+
+    /**
+     * 跳过图片内文字。版面模型判为图片的区块，里面的字多为网页截图、软件界面、
+     * 整版广告的零碎文字，混进正文会念成串不成的词组。开关在阅读设置里，关掉即恢复。
+     */
+    public static boolean skipFigureText = true;
+
+    private boolean inFigure(List<LayoutDetector.Region> regs, Box b, int pageW, int pageH) {
+        if (!skipFigureText) return false;
+        float pageArea = pageW * pageH;
+        for (LayoutDetector.Region r : regs) {
+            if (r.cls != 3) continue;                       // 3 = figure
+            if (r.w() * r.h() < pageArea * 0.02f) continue;      // 小图标不参与，免得误伤正文
+            if (r.w() * r.h() > pageArea * 0.60f) continue;      // 整页几乎都是图，多半是扫描页被认成图，不能整页丢
+            if (b.cx >= r.x0 && b.cx <= r.x1 && b.cy >= r.y0 && b.cy <= r.y1) return true;
+        }
+        return false;
     }
 
     private void mergeBlocks(List<LayoutDetector.Region> bs, int pageW) {
@@ -1136,7 +1220,7 @@ public class OcrEngine {
                  OrtSession.Result r = rec.run(Collections.singletonMap(recInput, in))) {
                 out = (float[][][]) r.get(0).getValue();
             }
-            return ctc(out[0]);
+            return ctc(out[0], keys);
         } finally {
             resized.recycle();
         }
@@ -1154,7 +1238,46 @@ public class OcrEngine {
         }
         if (t.length() < 3 && han == 0) return false;
         if (han == 0 && alnum < t.length() * 0.5f) return false;
+        if (boilerplate(t)) return false;
         return true;
+    }
+
+    /**
+     * 版式套话：微博账号、网址、责编美编组版这类署名行。
+     * 每页都有、和正文无关，念出来只会打断，逐条正则清掉。
+     */
+    private static boolean boilerplate(String t) {
+        if (t == null) return false;
+        String s = t.trim();
+        if (s.isEmpty()) return false;
+        // @开头的短行是互动栏口、微博账号，不是正文
+        if (s.startsWith("@") && s.length() <= 24) return true;
+        String low = s.toLowerCase();
+        if (s.length() <= 80 && (low.contains("http://") || low.contains("https://")
+                || low.contains("www.") || low.contains("t.sina") || low.contains("t.qq"))) {
+            return true;
+        }
+        // 责编|黄旭 美编|黄莹 组版|向海蓉 责校|杨志刚
+        if (s.matches("^[^。，；]{0,8}(责编|美编|组版|责校|校对|主编|本期编辑)[|｜:：].*")) return true;
+        return false;
+    }
+
+    /**
+     * 相邻两块是不是同一段话被切开了。
+     * 条件是同一栏、上一句停在逗号分号这类软收尾、下一块接的是小写字母或连接符号，且间距不到三行。
+     * 标题以汉字收尾，不会被并进来。
+     */
+    private static boolean continuesBlock(StringBuilder sb, String next, boolean sameColumn,
+                                          float gap, float lastH) {
+        if (!sameColumn || sb == null || sb.length() == 0 || next == null || next.isEmpty()) return false;
+        if (gap > lastH * 2.5f) return false;
+        char last = sb.charAt(sb.length() - 1);
+        if ("，、；：,;".indexOf(last) < 0) return false;
+        char first = next.charAt(0);
+        if ("，。、；：)]）".indexOf(first) >= 0) return true;
+        if (Character.isLowerCase(first) || Character.isDigit(first)) return true;
+        // 汉字开头的续句只在行距紧贴时才算接排，避免把标题并进上一段
+        return Character.isIdeographic(first) && gap <= lastH * 1.6f;
     }
 
     private static boolean endsSentence(StringBuilder sb) {
@@ -1353,7 +1476,7 @@ public class OcrEngine {
     // ---------------- 识别 ----------------
 
     private String recognizeBox(Bitmap src, Box b) throws Exception {
-        return recognizeBoxWith(src, b, rec, recInput);
+        return recognizeBoxWith(src, b, rec, recInput, keys);
     }
 
     /** 这一行裁出来按 48 像素高送去识别时的宽度，用来给批处理分组 */
@@ -1489,7 +1612,7 @@ public class OcrEngine {
                     for (int t2 = 0; t2 < steps; t2++) {
                         System.arraycopy(all, base + t2 * cls, probs[t2], 0, cls);
                     }
-                    res[k] = ctc(probs);
+                    res[k] = ctc(probs, keys);
                 }
             }
             return res;
@@ -1500,7 +1623,7 @@ public class OcrEngine {
         }
     }
 
-    private String recognizeBoxWith(Bitmap src, Box b, OrtSession sess, String inName) throws Exception {
+    private String recognizeBoxWith(Bitmap src, Box b, OrtSession sess, String inName, String[] dict) throws Exception {
         // 检测框本身就比字略紧，再只加八像素，上下结构和标点会被切掉一截。
         // 按行高比例外扩，小字也能兜住。
         int padX = Math.max(6, Math.round(b.h * 0.28f));
@@ -1532,7 +1655,7 @@ public class OcrEngine {
         } finally {
             resized.recycle();
         }
-        return ctc(out[0]);
+        return ctc(out[0], dict);
     }
 
     private String recOne(Bitmap img, int rw, int rh) throws Exception {
@@ -1545,7 +1668,7 @@ public class OcrEngine {
                 out = (float[][][]) r.get(0).getValue();
             }
             if (out == null || out.length == 0 || out[0] == null) return "";
-            return ctc(out[0]);
+            return ctc(out[0], keys);
         } finally {
             img.recycle();
         }
@@ -1582,7 +1705,8 @@ public class OcrEngine {
         return 0;
     }
 
-    private String ctc(float[][] probs) {
+    private String ctc(float[][] probs, String[] dict) {
+        if (dict == null) return "";
         StringBuilder sb = new StringBuilder();
         int last = -1;
         for (float[] step : probs) {
@@ -1590,8 +1714,8 @@ public class OcrEngine {
             for (int i = 1; i < step.length; i++) if (step[i] > step[best]) best = i;
             if (best > 0 && best != last) {
                 int k = best - 1;
-                if (k >= 0 && k < keys.length) {
-                    String ch = keys[k];
+                if (k >= 0 && k < dict.length) {
+                    String ch = dict[k];
                     if (ch != null) sb.append(ch);
                 }
             }
@@ -1628,9 +1752,9 @@ public class OcrEngine {
         return bos.toByteArray();
     }
 
-    private static String[] readKeys(Context c) throws IOException {
+    private static String[] readKeys(Context c, String path) throws IOException {
         BufferedReader r = new BufferedReader(
-                new InputStreamReader(c.getAssets().open("ocr/keys5.txt"), "UTF-8"));
+                new InputStreamReader(c.getAssets().open(path), "UTF-8"));
         List<String> list = new ArrayList<>();
         String line;
         while ((line = r.readLine()) != null) list.add(line);
