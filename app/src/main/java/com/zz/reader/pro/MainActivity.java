@@ -75,6 +75,7 @@ public class MainActivity extends Activity {
         findViewById(R.id.btnCategory).setOnClickListener(v -> pickCategory());
         findViewById(R.id.btnSort).setOnClickListener(v -> pickSort());
         findViewById(R.id.btnRemote).setOnClickListener(v -> showRemote());
+        findViewById(R.id.btnPc).setOnClickListener(v -> showPc());
         findViewById(R.id.btnMultiDelete).setOnClickListener(v -> confirmDeleteSelected());
         findViewById(R.id.btnMultiMove).setOnClickListener(v -> pickMoveTarget());
         findViewById(R.id.btnMultiAll).setOnClickListener(v -> selectAll());
@@ -822,6 +823,74 @@ public class MainActivity extends Activity {
     }
 
     // ---------------------------------------------------------------- 网络书库
+
+    /** 连接电脑：没有记录就直接弹扫码；有记录给列表，可打开、改名、删除、再加一台。 */
+    private void showPc() {
+        final List<PcStore.Pc> pcs = new PcStore(this).list();
+        if (pcs.isEmpty()) {
+            startActivity(new Intent(this, ScanQrActivity.class));
+            return;
+        }
+        String[] labels = new String[pcs.size()];
+        for (int i = 0; i < pcs.size(); i++) labels[i] = pcs.get(i).label();
+        ListView lv = new ListView(this);
+        lv.setAdapter(new ArrayAdapter<>(this,
+                android.R.layout.simple_list_item_1, labels));
+        AlertDialog dlg = new AlertDialog.Builder(this)
+                .setTitle("电脑（长按可改名）")
+                .setView(lv)
+                .setNeutralButton("扫码添加", (d, w) ->
+                        startActivity(new Intent(this, ScanQrActivity.class)))
+                .setNegativeButton("删除", (d, w) -> removePc(pcs))
+                .setPositiveButton("关闭", null)
+                .create();
+        lv.setOnItemClickListener((a, v, pos, id) -> {
+            dlg.dismiss();
+            openPc(pcs.get(pos));
+        });
+        lv.setOnItemLongClickListener((a, v, pos, id) -> {
+            dlg.dismiss();
+            editPc(pcs.get(pos));
+            return true;
+        });
+        dlg.show();
+    }
+
+    private void openPc(PcStore.Pc pc) {
+        Intent i = new Intent(this, PcWebActivity.class);
+        i.putExtra("url", pc.url);
+        startActivity(i);
+    }
+
+    private void editPc(final PcStore.Pc pc) {
+        final EditText ed = new EditText(this);
+        ed.setText(pc.name);
+        ed.setHint("给这台电脑起个名字，例如 书房电脑");
+        ed.setSingleLine(true);
+        ed.setContentDescription("电脑名称");
+        new AlertDialog.Builder(this)
+                .setTitle(PcStore.hostOf(pc.url))
+                .setView(ed)
+                .setPositiveButton("保存名称", (d, w) -> {
+                    new PcStore(this).add(ed.getText().toString(), pc.url);
+                    announce("已保存名称");
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void removePc(final List<PcStore.Pc> pcs) {
+        String[] labels = new String[pcs.size()];
+        for (int i = 0; i < pcs.size(); i++) labels[i] = pcs.get(i).label();
+        new AlertDialog.Builder(this)
+                .setTitle("删除哪一台")
+                .setItems(labels, (d, w) -> {
+                    new PcStore(this).remove(pcs.get(w).url);
+                    announce("已删除 " + pcs.get(w).label());
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
 
     private void showRemote() {
         final List<RemoteStore.Server> servers = new RemoteStore(this).list();

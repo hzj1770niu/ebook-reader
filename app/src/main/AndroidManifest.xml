@@ -8,6 +8,10 @@
         android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
 
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="28" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.TTS_SERVICE" />
@@ -44,6 +48,18 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON" />
             </intent-filter>
         </service>
+
+        <activity
+            android:name=".ScanQrActivity"
+            android:exported="false"
+            android:label="扫码连接电脑"
+            android:screenOrientation="portrait" />
+
+        <activity
+            android:name=".PcWebActivity"
+            android:exported="false"
+            android:label="电脑"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|screenLayout|uiMode" />
 
         <activity
             android:name=".RemoteBrowseActivity"
