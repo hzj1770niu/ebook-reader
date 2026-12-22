@@ -307,6 +307,20 @@ public class OcrEngine {
             } catch (Throwable ignore) {
             }
 
+            // 1.5) 卷曲页展平：整页文字行同向明显弯曲时先把行拉直，再交给检测与识别。
+            //      只改像素位置、尺寸不变；判定不成立或展平后墨迹没有更集中都退回原图。
+            try {
+                Bitmap flat = PageDewarp.dewarp(work);
+                if (flat != null) {
+                    if (owned != null && !owned.isRecycled()) owned.recycle();
+                    owned = flat;
+                    work = flat;
+                    SelfCheck.report("第 " + pageNo + " 页：卷曲页已展平（"
+                            + PageDewarp.lastReport + "）");
+                }
+            } catch (Throwable ignore) {
+            }
+
             List<Box> boxes = detect(work);
             // 整页横放的扫描件：文字行在图上变成竖的，检测框全是竖长条，识别率会很差。
             // 这种情况先把整页转九十度再认，哪个方向认得出横排就用哪个。

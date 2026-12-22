@@ -31,6 +31,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import com.zz.reader.pro.core.Book;
+import com.zz.reader.pro.core.ImagePdfBridge;
 import com.zz.reader.pro.core.ImageStore;
 import com.zz.reader.pro.core.LayoutEngine;
 import com.zz.reader.pro.core.PageStyle;
@@ -229,6 +230,12 @@ public class ReaderActivity extends Activity {
         sourceUri = getIntent().getData() != null
                 ? getIntent().getData()
                 : (Uri) getIntent().getParcelableExtra("uri");
+        // 多张图片合成的那本 PDF 由书库直接给文件路径，避免用 file:// 走 Intent 触发暴露检查
+        String pathExtra = getIntent().getStringExtra("path");
+        if (pathExtra != null && !pathExtra.isEmpty()) {
+            File pf = new File(pathExtra);
+            if (pf.isFile()) sourceUri = Uri.fromFile(pf);
+        }
         pendingPara = getIntent().getIntExtra(EXTRA_START_PARA, 0);
         if (pendingPara == 0 && getIntent().getParcelableExtra("uri") != null) {
             pendingPara = getIntent().getIntExtra(EXTRA_START_PARA, 0);
@@ -448,6 +455,13 @@ public class ReaderActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 File f = FileUtils.copyToCache(this, sourceUri);
+                // 图片当书看：先合成一本 PDF，再走 PDF 那条链路，识别、页图、缓存、导出全部复用
+                if (ImagePdfBridge.isImage(f.getName())) {
+                    final String imgName = FileUtils.queryName(this, sourceUri);
+                    ui.post(() -> announce("正在把图片合成一本"));
+                    f = ImagePdfBridge.toPdf(this, sourceUri, imgName);
+                    sourceUri = Uri.fromFile(f);
+                }
                 store = new ImageStore(getApplicationContext());
                 dir = store.dirFor(f.getName() + "_" + f.length());
                 result = ParserFactory.parse(f, prefs.encodingFor(sourceUri.toString()), store, dir);

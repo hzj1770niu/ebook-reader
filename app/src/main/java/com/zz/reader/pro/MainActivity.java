@@ -21,6 +21,7 @@ import com.zz.reader.pro.core.PageStyle;
 import android.widget.LinearLayout;
 import android.widget.ListView;
 import android.widget.RadioButton;
+import java.io.File;
 import android.widget.RadioGroup;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -34,6 +35,7 @@ import java.util.List;
 public class MainActivity extends Activity {
 
     private static final int REQ_PICK = 2001;
+    private static final int REQ_PICK_IMAGES = 2004;
     private static final int REQ_CFG_EXPORT = 2002;
     private static final int REQ_CFG_IMPORT = 2003;
 
@@ -67,6 +69,8 @@ public class MainActivity extends Activity {
         Button open = findViewById(R.id.btnOpen);
 
         open.setOnClickListener(v -> pickFile());
+        Button images = findViewById(R.id.btnImages);
+        if (images != null) images.setOnClickListener(v -> pickImages());
 
         findViewById(R.id.btnSettings).setOnClickListener(v -> showSettings());
 
@@ -178,6 +182,35 @@ public class MainActivity extends Activity {
             startActivityForResult(i, REQ_PICK);
         } catch (Exception e) {
             Toast.makeText(this, "未找到可用的文件选择器", Toast.LENGTH_LONG).show();
+        }
+    }
+
+    /** 打开图片：可一次选多张，合成一本按页识别，导出与其他格式走同一套 */
+    private void pickImages() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("image/*");
+        i.putExtra(Intent.EXTRA_MIME_TYPES, new String[]{
+                "image/jpeg", "image/png", "image/webp", "image/bmp",
+                "image/gif", "image/tiff", "image/heic", "image/heif", "image/avif"
+        });
+        i.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        try {
+            startActivityForResult(i, REQ_PICK_IMAGES);
+        } catch (Exception e) {
+            announce("打不开图片选择界面");
+        }
+    }
+
+    /** 合成好的那本 PDF 用文件路径打开，不用 file:// 走 Intent */
+    private void openBookPath(File f) {
+        Intent i = new Intent(this, ReaderActivity.class);
+        i.putExtra("path", f.getAbsolutePath());
+        i.putExtra(ReaderActivity.EXTRA_START_PARA, 0);
+        try {
+            startActivity(i);
+        } catch (Exception e) {
+            announce("打开失败：" + e.getMessage());
         }
     }
 
@@ -730,6 +763,48 @@ public class MainActivity extends Activity {
             }
             announce("已导入 " + n + " 项配置，重新打开设置即可生效");
             reload();
+            return;
+        }
+        if (requestCode == REQ_PICK_IMAGES && resultCode == RESULT_OK && data != null) {
+            java.util.ArrayList<Uri> uris = new java.util.ArrayList<>();
+            android.content.ClipData clip = data.getClipData();
+            if (clip != null) {
+                for (int k = 0; k < clip.getItemCount(); k++) {
+                    Uri u = clip.getItemAt(k).getUri();
+                    if (u != null) uris.add(u);
+                }
+            } else if (data.getData() != null) {
+                uris.add(data.getData());
+            }
+            if (uris.isEmpty()) return;
+            for (Uri u : uris) {
+                try {
+                    getContentResolver().takePersistableUriPermission(u,
+                            Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                } catch (Exception ignored) {
+                }
+            }
+            final int n = uris.size();
+            announce("已选择 " + n + " 张图片，正在合成一本");
+            new Thread(() -> {
+                File pdf = null;
+                String err = null;
+                try {
+                    pdf = com.zz.reader.pro.core.ImagePdfBridge.toPdf(this, uris, "图片 " + n + " 张");
+                } catch (Exception e) {
+                    err = e.getMessage();
+                }
+                final File f = pdf;
+                final String em = err;
+                runOnUiThread(() -> {
+                    if (f == null) {
+                        announce("合成失败：" + (em == null ? "未知原因" : em));
+                        return;
+                    }
+                    announce("已合成 " + n + " 页，正在打开");
+                    openBookPath(f);
+                });
+            }).start();
             return;
         }
         if (requestCode == REQ_PICK && resultCode == RESULT_OK && data != null && data.getData() != null) {
