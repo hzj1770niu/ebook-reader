@@ -71,7 +71,7 @@ public class LiveOcrActivity extends Activity {
                 } catch (Throwable ignore) {
                 }
                 ttsReady = true;
-                speak("把手机对准书页，看不清就慢慢移动，我会告诉你该往哪边移。");
+                speak("请将镜头对准书页，缓慢移动，我会提示方向。");
             }
         });
         if (Build.VERSION.SDK_INT >= 23
@@ -96,7 +96,7 @@ public class LiveOcrActivity extends Activity {
         tvHint.setTextColor(0xFFFFEB3B);
         tvHint.setPadding(dp(16), dp(10), dp(16), dp(4));
         tvHint.setFocusable(true);
-        tvHint.setText("正在启动相机…");
+        tvHint.setText("相机启动中…");
         root.addView(tvHint, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -112,18 +112,18 @@ public class LiveOcrActivity extends Activity {
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER);
         Button again = new Button(this);
-        again.setText("重听方向提示");
+        again.setText("重播方向提示");
         again.setAllCaps(false);
         again.setOnClickListener(v -> {
             if (lastHint != null && !lastHint.isEmpty()) speak(lastHint);
-            else speak("还没有看到文字，请把镜头对准书页");
+            else speak("未检测到文字，请对准书页");
         });
         Button readAll = new Button(this);
-        readAll.setText("朗读已识别文字");
+        readAll.setText("朗读识别结果");
         readAll.setAllCaps(false);
         readAll.setOnClickListener(v -> {
             String s = all.toString().trim();
-            speak(s.isEmpty() ? "还没有识别到文字" : s);
+            speak(s.isEmpty() ? "尚未识别到文字" : s);
         });
         Button done = new Button(this);
         done.setText("返回书库");
@@ -147,8 +147,8 @@ public class LiveOcrActivity extends Activity {
             if (r != null && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) {
                 openCamera();
             } else {
-                speak("没有相机权限，用不了取景识别。可以在系统设置里给本应用打开相机权限。");
-                tvHint.setText("没有相机权限");
+                speak("无相机权限。请在系统设置中为本应用开启相机权限。");
+                tvHint.setText("无相机权限");
             }
         }
     }
@@ -158,7 +158,7 @@ public class LiveOcrActivity extends Activity {
             camera = Camera.open(0);
         } catch (Exception e) {
             camera = null;
-            speak("打不开摄像头：" + shortMsg(e));
+            speak("无法打开摄像头：" + shortMsg(e));
             return;
         }
         try {
@@ -255,7 +255,7 @@ public class LiveOcrActivity extends Activity {
                     }
                 }
                 OcrEngine eng = OcrEngine.get();
-                if (eng == null) throw new IllegalException("识别引擎没能启动");
+                if (eng == null) throw new IllegalException("识别引擎未启动");
                 final List<OcrEngine.FrameLine> lines = eng.frameLines(bmp);
                 final LiveGuide.Hint hint = LiveGuide.guide(lines, bmp.getWidth(), bmp.getHeight());
                 final List<String> added = LiveGuide.newLines(seen, lines, 40);
@@ -265,7 +265,7 @@ public class LiveOcrActivity extends Activity {
             } catch (Throwable e) {
                 final String msg = shortMsg(e);
                 ui.post(() -> {
-                    tvHint.setText("这一帧没认出来：" + msg);
+                    tvHint.setText("本帧识别失败：" + msg);
                     busy = false;
                 });
             } finally {
@@ -295,7 +295,7 @@ public class LiveOcrActivity extends Activity {
         if (!added.isEmpty()) speak(LiveGuide.join(added));
         if (newHint && hint.aligned && added.isEmpty()) {
             // 已对准但没有新行：说明这一屏的字都念过了
-            if (now - lastHintAt > 1100) speak("这一屏的字已经念完，可以把手机往下移一点");
+            if (now - lastHintAt > 1100) speak("本屏文字已读完，请下移");
         }
     }
 

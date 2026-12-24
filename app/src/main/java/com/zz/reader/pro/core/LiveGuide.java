@@ -23,7 +23,7 @@ public final class LiveGuide {
     public static Hint guide(List<OcrEngine.FrameLine> lines, int w, int h) {
         Hint hint = new Hint();
         if (lines == null || lines.isEmpty()) {
-            hint.text = "没有看到文字，请把镜头对准书页";
+            hint.text = "请对准书页";
             return hint;
         }
         float x0 = Float.MAX_VALUE, y0 = Float.MAX_VALUE, x1 = -1e9f, y1 = -1e9f;
@@ -44,31 +44,31 @@ public final class LiveGuide {
         float dy = ((y0 + y1) / 2f - h / 2f) / h;
 
         if (ratio > 0 && ratio < 0.018f) {
-            hint.text = "文字太小了，请把手机再靠近一点";
+            hint.text = "请靠近";
             return hint;
         }
         if (ratio > 0.115f) {
-            hint.text = "文字太大了，请稍微拿远一点";
+            hint.text = "请移远";
             return hint;
         }
         if (Math.abs(dx) > 0.13f) {
-            hint.text = "把手机向" + (dx > 0 ? "右" : "左") + "移一点";
+            hint.text = "请" + (dx > 0 ? "右" : "左") + "移";
             return hint;
         }
         if (Math.abs(dy) > 0.13f) {
-            hint.text = "把手机向" + (dy > 0 ? "下" : "上") + "移一点";
+            hint.text = "请" + (dy > 0 ? "下" : "上") + "移";
             return hint;
         }
         if (chars < 4) {
-            hint.text = "只看到几个字，请再对准整行文字";
+            hint.text = "字迹过少";
             return hint;
         }
         if (w > 0 && (x1 - x0) < w * 0.30f) {
             // 看到了字但只占画面中间一小段：多半只框住半行，先提示把整行放进来
-            hint.text = "只看到半行，请把整行放进画面";
+            hint.text = "请纳入整行";
             return hint;
         }
-        hint.text = "已对准，正在识别";
+        hint.text = "已对准";
         hint.aligned = true;
         return hint;
     }
