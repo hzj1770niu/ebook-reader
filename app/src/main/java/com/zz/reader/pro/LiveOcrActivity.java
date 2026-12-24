@@ -57,6 +57,7 @@ public class LiveOcrActivity extends Activity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final List<String> seen = new ArrayList<>();
     private final StringBuilder all = new StringBuilder();
+    private boolean surfaceListenerSet;
     private String lastHint = "";
     private long lastHintAt = 0;
 
@@ -74,12 +75,7 @@ public class LiveOcrActivity extends Activity {
                 speak("请将镜头对准书页，缓慢移动，我会提示方向。");
             }
         });
-        if (Build.VERSION.SDK_INT >= 23
-                && checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_PERM);
-        } else {
-            openCamera();
-        }
+        ensureCamera();
     }
 
     private void buildUi() {
@@ -96,7 +92,7 @@ public class LiveOcrActivity extends Activity {
         tvHint.setTextColor(0xFFFFEB3B);
         tvHint.setPadding(dp(16), dp(10), dp(16), dp(4));
         tvHint.setFocusable(true);
-        tvHint.setText("相机启动中…");
+        tvHint.setText("相机启动中");
         root.addView(tvHint, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
@@ -145,7 +141,7 @@ public class LiveOcrActivity extends Activity {
     public void onRequestPermissionsResult(int req, String[] p, int[] r) {
         if (req == REQ_PERM) {
             if (r != null && r.length > 0 && r[0] == PackageManager.PERMISSION_GRANTED) {
-                openCamera();
+                ensureCamera();
             } else {
                 speak("无相机权限。请在系统设置中为本应用开启相机权限。");
                 tvHint.setText("无相机权限");
@@ -158,6 +154,7 @@ public class LiveOcrActivity extends Activity {
             camera = Camera.open(0);
         } catch (Exception e) {
             camera = null;
+            if (tvHint != null) tvHint.setText("无法打开摄像头");
             speak("无法打开摄像头：" + shortMsg(e));
             return;
         }
@@ -180,8 +177,10 @@ public class LiveOcrActivity extends Activity {
             camera.setPreviewTexture(preview.getSurfaceTexture());
             camera.setPreviewCallback((data, cam) -> onFrame(data, cam));
             camera.startPreview();
+            if (tvHint != null) tvHint.setText("取景识别中");
         } catch (Exception e) {
             closeCamera();
+            if (tvHint != null) tvHint.setText("相机启动失败");
             speak("相机启动失败：" + shortMsg(e));
         }
     }
@@ -346,13 +345,30 @@ public class LiveOcrActivity extends Activity {
     protected void onResume() {
         super.onResume();
         stopped = false;
-        if (camera == null && preview != null && preview.isAvailable() && hasCamPerm()) {
+        ensureCamera();
+    }
+
+    /**
+     * 相机只在这里开一次。预览还没就绪时先挂监听并轮询兜底：
+     * TextureView 的 onSurfaceTextureAvailable 在某些机型上不会补调，只靠监听会一直开不起来。
+     */
+    private void ensureCamera() {
+        if (stopped || camera != null || preview == null) return;
+        if (!hasCamPerm()) {
+            if (Build.VERSION.SDK_INT >= 23) {
+                requestPermissions(new String[]{Manifest.permission.CAMERA}, REQ_PERM);
+            }
+            return;
+        }
+        if (preview.isAvailable()) {
             openCamera();
-        } else if (camera == null) {
-            // 预览还没创建出来：等 TextureView 就绪再开相机
+            return;
+        }
+        if (!surfaceListenerSet) {
+            surfaceListenerSet = true;
             preview.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
                 @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture st, int w, int h) {
-                    if (!stopped && camera == null && hasCamPerm()) openCamera();
+                    ensureCamera();
                 }
                 @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture st, int w, int h) {
                 }
@@ -363,6 +379,13 @@ public class LiveOcrActivity extends Activity {
                 }
             });
         }
+        preview.postDelayed(new Runnable() {
+            @Override public void run() {
+                if (stopped || camera != null || preview == null) return;
+                if (preview.isAvailable()) openCamera();
+                else preview.postDelayed(this, 100);
+            }
+        }, 100);
     }
 
     private boolean hasCamPerm() {
