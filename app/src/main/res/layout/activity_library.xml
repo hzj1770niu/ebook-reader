@@ -44,6 +44,15 @@
         android:textSize="17sp"
         android:contentDescription="打开图片：可一次选多张，合成一本按页识别，也能导出成其他格式" />
 
+    <Button
+        android:id="@+id/btnLive"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:minHeight="56dp"
+        android:text="取景识别（相机对准即读）"
+        android:textSize="17sp"
+        android:contentDescription="取景识别：打开摄像头对准书页，一边提示手机该往哪边移，一边把认出来的字念出来" />
+
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
