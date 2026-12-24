@@ -58,6 +58,7 @@ public class LiveOcrActivity extends Activity {
     private final List<String> seen = new ArrayList<>();
     private final StringBuilder all = new StringBuilder();
     private boolean surfaceListenerSet;
+    private boolean shooting;
     private String lastHint = "";
     private long lastHintAt = 0;
 
@@ -65,6 +66,13 @@ public class LiveOcrActivity extends Activity {
     protected void onCreate(Bundle b) {
         super.onCreate(b);
         buildUi();
+        // 先把识别引擎的模型加载起来，免得第一帧卡在加载上
+        new Thread(() -> {
+            try {
+                OcrEngine.get();
+            } catch (Throwable ignore) {
+            }
+        }).start();
         tts = new TextToSpeech(this, status -> {
             if (status == TextToSpeech.SUCCESS) {
                 try {
@@ -103,6 +111,13 @@ public class LiveOcrActivity extends Activity {
         tvText.setFocusable(true);
         root.addView(tvText, new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, 0, 1.1f));
+
+        Button shot = new Button(this);
+        shot.setText("拍照并识别");
+        shot.setAllCaps(false);
+        shot.setOnClickListener(v -> takeShot());
+        root.addView(shot, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
@@ -146,6 +161,50 @@ public class LiveOcrActivity extends Activity {
                 speak("无相机权限。请在系统设置中为本应用开启相机权限。");
                 tvHint.setText("无相机权限");
             }
+        }
+    }
+
+    /** 对准后按一下：用相机最高分辨率拍一张，存成图片交给阅读界面，识别与导出全部沿用既有链路 */
+    private void takeShot() {
+        if (shooting) return;
+        if (camera == null) {
+            speak("相机未就绪");
+            return;
+        }
+        shooting = true;
+        try {
+            camera.takePicture(null, null, (byte[] data, Camera cam) -> {
+                java.io.File jpg = new java.io.File(getCacheDir(), "live_" + System.currentTimeMillis() + ".jpg");
+                boolean ok = false;
+                java.io.FileOutputStream os = null;
+                try {
+                    os = new java.io.FileOutputStream(jpg);
+                    os.write(data);
+                    ok = true;
+                } catch (Throwable ignore) {
+                } finally {
+                    if (os != null) try { os.close(); } catch (Throwable ignore) {
+                    }
+                }
+                final boolean written = ok;
+                ui.post(() -> {
+                    shooting = false;
+                    if (!written) {
+                        speak("拍照失败：未能写入文件");
+                        return;
+                    }
+                    speak("已拍照，正在识别");
+                    stopped = true;
+                    closeCamera();
+                    android.content.Intent it = new android.content.Intent(this, ReaderActivity.class);
+                    it.putExtra("path", jpg.getAbsolutePath());
+                    startActivity(it);
+                    finish();
+                });
+            });
+        } catch (Throwable e) {
+            shooting = false;
+            speak("拍照失败：" + shortMsg(e));
         }
     }
 
@@ -286,15 +345,25 @@ public class LiveOcrActivity extends Activity {
         }
         long now = System.currentTimeMillis();
         boolean newHint = !hint.text.equals(lastHint);
-        if (newHint && now - lastHintAt > 1100) {
+        boolean canSay = now - lastHintAt > 1100;
+        // 提示与新增文字合成一句播报，避免后一次播报把前一次冲掉
+        String say = "";
+        if (newHint && canSay) say = hint.text;
+        if (!added.isEmpty()) {
+            String t = LiveGuide.join(added);
+            if (say.isEmpty()) say = t;
+            else if (hint.aligned) say = t;
+            else say = say + "。" + t;
             lastHint = hint.text;
             lastHintAt = now;
-            speak(hint.text);
+        } else if (newHint && canSay) {
+            lastHint = hint.text;
+            lastHintAt = now;
         }
-        if (!added.isEmpty()) speak(LiveGuide.join(added));
-        if (newHint && hint.aligned && added.isEmpty()) {
+        if (!say.isEmpty()) speak(say);
+        if (newHint && hint.aligned && added.isEmpty() && canSay) {
             // 已对准但没有新行：说明这一屏的字都念过了
-            if (now - lastHintAt > 1100) speak("本屏文字已读完，请下移");
+            speak("本屏文字已读完，请下移");
         }
     }
 

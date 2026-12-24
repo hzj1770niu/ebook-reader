@@ -68,7 +68,7 @@ public final class LiveGuide {
             hint.text = "请纳入整行";
             return hint;
         }
-        hint.text = "已对准";
+        hint.text = "已对准，可拍照";
         hint.aligned = true;
         return hint;
     }
