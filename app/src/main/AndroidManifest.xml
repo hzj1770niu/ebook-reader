@@ -56,12 +56,6 @@
             android:screenOrientation="portrait" />
 
         <activity
-            android:name=".LiveOcrActivity"
-            android:exported="false"
-            android:label="取景识别"
-            android:screenOrientation="portrait" />
-
-        <activity
             android:name=".PcWebActivity"
             android:exported="false"
             android:label="电脑"

@@ -288,39 +288,6 @@ public class OcrEngine {
         return v < 0f ? 0f : (v > 1f ? 1f : v);
     }
 
-    /** 取景实时识别用的一行：框坐标是全尺寸像素，text 是这一行认出来的字 */
-    public static class FrameLine {
-        public float l, t, r, b;
-        public String text = "";
-    }
-
-    /**
-     * 取景实时识别的轻量路径：只做「检测 + 行合并 + 识别」，不碰卷曲展平、
-     * 错切校正、版面模型、水印账本、页码剔除与阅读顺序，出来的是一帧的行列表。
-     * 调用方按行列坐标自己算方向提示，按行做增量去重。
-     */
-    public java.util.List<FrameLine> frameLines(Bitmap src) throws Exception {
-        java.util.List<FrameLine> out = new java.util.ArrayList<>();
-        if (src == null || src.isRecycled()) return out;
-        java.util.List<Box> boxes = detect(src);
-        if (boxes == null || boxes.isEmpty()) return out;
-        boxes = mergeRows(boxes);
-        String[] texts = recAll(src, boxes);
-        for (int i = 0; i < boxes.size(); i++) {
-            String s = texts[i];
-            if (s == null || s.trim().isEmpty()) continue;
-            Box bx = boxes.get(i);
-            FrameLine fl = new FrameLine();
-            fl.l = bx.cx - bx.w / 2f;
-            fl.r = bx.cx + bx.w / 2f;
-            fl.t = bx.cy - bx.h / 2f;
-            fl.b = bx.cy + bx.h / 2f;
-            fl.text = s.trim();
-            out.add(fl);
-        }
-        return out;
-    }
-
     public String recognize(Bitmap src) throws Exception {
         return recognize(src, null, 0);
     }

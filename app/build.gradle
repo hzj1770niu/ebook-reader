@@ -17,8 +17,8 @@ android {
         applicationId "com.zz.reader.pro"
         minSdk 21
         targetSdk 33
-        versionCode 225
-        versionName "11.44"
+        versionCode 226
+        versionName "11.45"
         resConfigs "zh", "en"
         ndk {
             abiFilters "arm64-v8a", "armeabi-v7a"

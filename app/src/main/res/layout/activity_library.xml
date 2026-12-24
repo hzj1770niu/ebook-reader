@@ -44,15 +44,6 @@
         android:textSize="17sp"
         android:contentDescription="打开图片：可一次选多张，合成一本按页识别，也能导出成其他格式" />
 
-    <Button
-        android:id="@+id/btnLive"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:minHeight="56dp"
-        android:text="取景识别"
-        android:textSize="17sp"
-        android:contentDescription="取景识别" />
-
     <TextView
         android:layout_width="match_parent"
         android:layout_height="wrap_content"

@@ -72,9 +72,6 @@ public class MainActivity extends Activity {
         Button images = findViewById(R.id.btnImages);
         if (images != null) images.setOnClickListener(v -> pickImages());
 
-        Button live = findViewById(R.id.btnLive);
-        if (live != null) live.setOnClickListener(v ->
-                startActivity(new Intent(this, LiveOcrActivity.class)));
 
         findViewById(R.id.btnSettings).setOnClickListener(v -> showSettings());
 
