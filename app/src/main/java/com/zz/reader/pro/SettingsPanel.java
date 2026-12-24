@@ -162,6 +162,7 @@ public class SettingsPanel {
 
         // ---- 帮助与反馈
         header(root, "帮助与反馈");
+        button(root, "赞赏作者（微信 / 支付宝）", () -> Donate.show(act));
         button(root, "问题反馈（发送邮件）", () -> Feedback.send(act));
         note(root, "打开系统邮件应用，收件人、主题与模板已预填，补充问题描述后即可发送。");
 

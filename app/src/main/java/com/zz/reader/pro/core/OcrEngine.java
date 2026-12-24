@@ -322,6 +322,33 @@ public class OcrEngine {
             }
 
             List<Box> boxes = detect(work);
+            // 1.6) 整页错切：手持斜拍时整页往往是"旋转 + 页边弧面"叠在一起，
+            //      卷曲判定不成立、展平不触发，行在左右两端高度差几十像素，
+            //      检测只能捞到零碎几行。这时用列剖面互相关把行先拉回水平再检一次，
+            //      两次结果取框多的那份；校正收益不足时 PageShear 自己会返回 null。
+            {
+                // 不再按"框太少"才试：放宽检测后框数够了，但行本身仍歪着，
+                // 靠框多框少判不出来。交给 PageShear 自己判——振幅不够或校正后行不更集中，
+                // 它会直接返回 null，代价只有一次列剖面投影。
+                Bitmap shear = null;
+                try {
+                    shear = PageShear.dewarp(work);
+                    if (shear != null) {
+                        List<Box> sb = detect(shear);
+                        if (sb != null && sb.size() > (boxes == null ? 0 : boxes.size())) {
+                            if (owned != null && !owned.isRecycled()) owned.recycle();
+                            owned = shear;
+                            work = shear;
+                            shear = null;
+                            boxes = sb;
+                            SelfCheck.report("第 " + pageNo + " 页：" + PageShear.lastReport);
+                        }
+                    }
+                } catch (Throwable ignore) {
+                } finally {
+                    if (shear != null && !shear.isRecycled()) shear.recycle();
+                }
+            }
             // 整页横放的扫描件：文字行在图上变成竖的，检测框全是竖长条，识别率会很差。
             // 这种情况先把整页转九十度再认，哪个方向认得出横排就用哪个。
             if (mostlyVertical(boxes)) {
@@ -470,6 +497,9 @@ public class OcrEngine {
                     empty++;
                     continue;
                 }
+                // 页码与页脚序号：纯 1–4 位数字，且贴在页面上下两端、宽度不到页宽两成，
+                // 读到正文里会让"003""004"混进句子，这里直接丢掉
+                if (isPageNumber(t, b, work.getHeight(), pageW)) continue;
                 if (wm != null) {
                     try {
                         if (wm.isWatermark(t.trim(), b.cx - b.w / 2f, b.cy - b.h / 2f, b.w, b.h)) {
@@ -1308,6 +1338,19 @@ public class OcrEngine {
     }
 
     /** 检测框绝大多数是竖长条，说明文字行是竖的，整页方向不对 */
+    /** 识别出来的这一小段是不是页码：纯数字、贴着上下页边、还很短 */
+    private static boolean isPageNumber(String t, Box b, int pageH, int pageW) {
+        if (t == null) return false;
+        String s = t.trim().replace(" ", "");
+        if (s.isEmpty() || s.length() > 4) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (!Character.isDigit(s.charAt(i))) return false;
+        }
+        if (b.w > pageW * 0.2f) return false;
+        float cy = b.cy;
+        return cy < pageH * 0.08f || cy > pageH * 0.92f;
+    }
+
     private static boolean mostlyVertical(List<Box> boxes) {
         if (boxes == null || boxes.size() < 8) return false;
         int vert = 0;
@@ -1421,14 +1464,56 @@ public class OcrEngine {
         }
 
         int W = w, H = h;
+        float sx = src.getWidth() / (float) W;
+        float sy = src.getHeight() / (float) H;
+        int srcH = src.getHeight();
+
+        // 两档二值化。默认 0.3；手持斜拍、纸面偏灰或有反光的页面，整行概率会掉到 0.2 上下，
+        // 0.3 一档往往只剩行尾几个短句（整页文字成片丢失）。放宽到 0.18 一般能整页救回，
+        // 但噪声也会变多，所以只有在"框明显更多、抓到的概率质量明显更大、框没有糊成大块"
+        // 三个条件同时成立时才采用放宽的那一档。
+        List<Box> hi = collectBoxes(map, W, H, 0.30f, sx, sy, srcH);
+        List<Box> lo = collectBoxes(map, W, H, 0.18f, sx, sy, srcH);
+        if (lo.size() >= 8 && lo.size() > hi.size() * 1.4f
+                && mass(map, lo, W, H, sx, sy) > mass(map, hi, W, H, sx, sy) * 1.15f
+                && medianBoxH(lo) <= medianBoxH(hi) * 1.8f) {
+            SelfCheck.report("检测放宽阈值：框 " + hi.size() + " → " + lo.size());
+            return lo;
+        }
+        return hi;
+    }
+
+    /** 框里包住的概率质量，用来比较"哪一档抓到的文字更多" */
+    private float mass(float[][] map, List<Box> boxes, int W, int H, float sx, float sy) {
+        float sum = 0;
+        for (Box b : boxes) {
+            int x0 = Math.max(0, (int) ((b.cx - b.w / 2f) / sx));
+            int x1 = Math.min(W - 1, (int) ((b.cx + b.w / 2f) / sx));
+            int y0 = Math.max(0, (int) ((b.cy - b.h / 2f) / sy));
+            int y1 = Math.min(H - 1, (int) ((b.cy + b.h / 2f) / sy));
+            for (int y = y0; y <= y1; y++) {
+                float[] row = map[y];
+                for (int x = x0; x <= x1; x++) sum += row[x];
+            }
+        }
+        return sum;
+    }
+
+    private static float medianBoxH(List<Box> boxes) {
+        if (boxes.isEmpty()) return 0f;
+        float[] hs = new float[boxes.size()];
+        for (int i = 0; i < hs.length; i++) hs[i] = boxes.get(i).h;
+        java.util.Arrays.sort(hs);
+        return hs[hs.length / 2];
+    }
+
+    private List<Box> collectBoxes(float[][] map, int W, int H, float thresh,
+                                   float sx, float sy, int srcH) {
         boolean[] hit = new boolean[W * H];
         for (int y = 0; y < H; y++) {
             float[] row = map[y];
-            for (int x = 0; x < W; x++) hit[y * W + x] = row[x] > 0.3f;
+            for (int x = 0; x < W; x++) hit[y * W + x] = row[x] > thresh;
         }
-
-        float sx = src.getWidth() / (float) W;
-        float sy = src.getHeight() / (float) H;
         List<Box> out = new ArrayList<>();
         boolean[] seen = new boolean[W * H];
         int[] stack = new int[W * H];
@@ -1480,7 +1565,7 @@ public class OcrEngine {
                 b.h = (maxY - minY + 1) * sy;
                 b.angle = (float) theta;
                 if (b.w < 8 || b.h < 6) continue;
-                if (b.h > src.getHeight() * 0.25f) b.h = src.getHeight() * 0.12f;
+                if (b.h > srcH * 0.25f) b.h = srcH * 0.12f;
                 out.add(b);
             }
         }

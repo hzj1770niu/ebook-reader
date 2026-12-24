@@ -125,64 +125,109 @@ public class LayoutEngine {
     }
 
     public void compute() {
-        pages.clear();
+        computePrefix(Integer.MAX_VALUE, Integer.MAX_VALUE);
+    }
+
+    /**
+     * 只排到「够读」为止：先在排版线程里把开头几页量出来，界面立刻可以显示，
+     * 整本剩下的交给 computeRest 在后台接着排。打开书不用等整本都量完。
+     * mustCoverPara 是打开时要落到的段落，前缀必须盖到它，否则回位会落到最后一页。
+     */
+    public void computePrefix(int pagesNeeded, int mustCoverPara) {
         splitOverflow();
         int n = paras.size();
+        pages.clear();
+        heights.clear();
+        cutDone = false;
+        resetCut();
         if (n == 0) {
-            Page p = new Page();
-            p.startPara = 0;
-            p.endPara = 0;
-            p.chapterIndex = 0;
-            p.chapterTitle = "";
+            Page p = makePage(0, 0, 0);
             pages.add(p);
+            cutDone = true;
             return;
         }
-
-        int used = 0;
-        int start = 0;
-        int charsBefore = 0;
-        int charsInPage = 0;
-
-        heights.clear();
-        for (int i = 0; i < n; i++) heights.add(measure(i));
-
-        int prevChapter = -1;
-        for (int i = 0; i < n; i++) {
-            int h = heights.get(i);
-            boolean tooTall = h > height;
-            Book.Block cb = paras.get(i);
-            // 新的一章从新的一页开始，这是纸书和 Kindle 的通行规则
-            if (used > 0 && cb.chapterIndex != prevChapter) {
-                pages.add(makePage(start, i - 1, charsBefore));
-                charsBefore += charsInPage;
-                start = i;
-                used = 0;
-                charsInPage = 0;
-            }
-            prevChapter = cb.chapterIndex;
-            if (used > 0 && used + h > height) {
-                pages.add(makePage(start, i - 1, charsBefore));
-                charsBefore += charsInPage;
-                start = i;
-                used = 0;
-                charsInPage = 0;
-            }
-            used += h;
-            charsInPage += charsOf(i);
-            if (tooTall) {
-                pages.add(makePage(i, i, charsBefore));
-                charsBefore += charsInPage;
-                start = i + 1;
-                used = 0;
-                charsInPage = 0;
-            }
+        int need = Math.max(1, mustCoverPara);
+        int i = 0;
+        while (i < n) {
+            heights.add(measure(i));
+            i++;
+            cutStep(i - 1);
+            if (pages.size() >= pagesNeeded && i > need) break;
         }
-        if (start < n) {
-            pages.add(makePage(start, n - 1, charsBefore));
+        flushOpenPage(i);
+        if (i >= n) cutDone = true;
+    }
+
+    /** 前缀排完之后，后台把余下的段落接着量完并重算分页 */
+    public void computeRest() {
+        if (cutDone) return;
+        int n = paras.size();
+        for (int i = heights.size(); i < n; i++) heights.add(measure(i));
+        pages.clear();
+        resetCut();
+        for (int i = 0; i < n; i++) cutStep(i);
+        flushOpenPage(n);
+        cutDone = true;
+    }
+
+    private boolean cutDone = false;
+    private int cStart = 0;
+    private int cUsed = 0;
+    private int cCharsBefore = 0;
+    private int cCharsInPage = 0;
+    private int cPrevChapter = -1;
+
+    private void resetCut() {
+        cStart = 0;
+        cUsed = 0;
+        cCharsBefore = 0;
+        cCharsInPage = 0;
+        cPrevChapter = -1;
+    }
+
+    private void cutStep(int i) {
+        int h = heights.get(i);
+        boolean tooTall = h > height;
+        Book.Block cb = paras.get(i);
+        // 新的一章从新的一页开始，这是纸书和 Kindle 的通行规则
+        if (cUsed > 0 && cb.chapterIndex != cPrevChapter) {
+            pages.add(makePage(cStart, i - 1, cCharsBefore));
+            cCharsBefore += cCharsInPage;
+            cStart = i;
+            cUsed = 0;
+            cCharsInPage = 0;
         }
-        if (pages.isEmpty()) {
-            pages.add(makePage(0, n - 1, 0));
+        cPrevChapter = cb.chapterIndex;
+        if (cUsed > 0 && cUsed + h > height) {
+            pages.add(makePage(cStart, i - 1, cCharsBefore));
+            cCharsBefore += cCharsInPage;
+            cStart = i;
+            cUsed = 0;
+            cCharsInPage = 0;
         }
+        cUsed += h;
+        cCharsInPage += charsOf(i);
+        if (tooTall) {
+            pages.add(makePage(i, i, cCharsBefore));
+            cCharsBefore += cCharsInPage;
+            cStart = i + 1;
+            cUsed = 0;
+            cCharsInPage = 0;
+        }
+    }
+
+    /** 把当前还没排满的那一页先放出来，界面才有内容可显示 */
+    private void flushOpenPage(int n) {
+        if (cStart < n) {
+            pages.add(makePage(cStart, n - 1, cCharsBefore));
+        } else if (pages.isEmpty()) {
+            pages.add(makePage(Math.max(0, n - 1), Math.max(0, n - 1), cCharsBefore));
+        }
+        // 末页之后如果又开始了一页（超高段落刚好收尾），这里补一页，避免越界
+    }
+
+    public boolean fullyCut() {
+        return cutDone;
     }
 
     private Page makePage(int s, int e, int charsBefore) {

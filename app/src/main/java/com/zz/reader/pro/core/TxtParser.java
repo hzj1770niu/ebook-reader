@@ -87,7 +87,8 @@ public class TxtParser implements BookParser {
         return book;
     }
 
-    private void buildChapters(Book book, List<String> paragraphs) {
+    /** 章节切分与同名清理与 TXT 完全同一套规则，其它纯文本类解析器直接复用 */
+    public static void buildChapters(Book book, List<String> paragraphs) {
         // 桌面规则这一档只用来补旧规则漏掉的标题（自序、代序、引言、结语、跋）。
         // 先预扫：命中过多说明这本书不是章节体，只是把这类词当小标题反复用，
         // 整本放弃新规则，宁可少切，不让目录被塞爆。
@@ -134,7 +135,7 @@ public class TxtParser implements BookParser {
      * 切完就是只有标题没有正文的空章，读屏读到这儿像卡住。相邻同名的后一个通常是正文，
      * 保留后者；只有一个章时不动，避免把整本书的兜底章删掉。
      */
-    private void tidyChapters(Book book) {
+    public static void tidyChapters(Book book) {
         if (book.chapters.size() < 2) return;
         List<Chapter> keep = new ArrayList<>();
         for (Chapter c : book.chapters) {

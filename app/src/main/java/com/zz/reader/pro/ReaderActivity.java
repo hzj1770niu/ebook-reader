@@ -940,50 +940,68 @@ public class ReaderActivity extends Activity {
         if (barVisible && new Prefs(this).layoutHint()) announce("正在排版文字");
         final long buildStartAt = System.currentTimeMillis();
         new Thread(() -> {
-            LayoutEngine e = new LayoutEngine(book, style, w, h, size, density, tf);
-            e.compute();
-            ui.post(() -> {
-                engine = e;
-                if (book.blocks().isEmpty()) {
-                    Toast.makeText(this, "这本书没有可显示的内容", Toast.LENGTH_LONG).show();
-                    finish();
-                    return;
-                }
-                boolean navDuringBuild = userNavAt > buildStartAt;
-                int targetPara = keepPara;
-                if (navAnchorChapter >= 0 && (navDuringBuild || OCR_ACTIVE)) {
-                    // 识别期或重建期间用户翻过页：按“章”回位（PDF 章号等于页号，不随识别变化），
-                    // 不能拿段落号回位——未识别页只有一行占位，段落号含义完全变了，会把位置拽走。
-                    int fp = firstParaOfChapter(navAnchorChapter);
-                    if (fp >= 0) targetPara = fp;
-                } else if (OCR_ACTIVE && keepPara > 0 && OCR_DONE > 0
-                        && book.chapterOfBlock(Math.min(keepPara, book.blocks().size() - 1)) > OCR_DONE - 1) {
-                    // 首次打开时目标页还没认到：停在已识别的最后一页，避免一打开就卡在“正在识别”
-                    int fp = firstParaOfChapter(OCR_DONE - 1);
-                    if (fp >= 0) targetPara = fp;
-                }
-                pageIndex = targetPara <= 0 ? 0 : e.pageOfPara(targetPara);
-                clamp();
-                navAnchorChapter = chapterIndexOfPage(pageIndex);
-                renderPage(true);
-                if (book != null && book.pdfPath != null && !countsAnnounced) {
-                    countsAnnounced = true;
-                    int totalPages = book.pdfPageCount;
-                    int donePages = Math.max(0, totalPages - pendingPageCount());
-                    announce("共 " + totalPages + " 页，已识别 " + donePages + " 页");
-                }
-                hideSplash();
-                startOcrWorker();
-                loadSelection();
-                if (selStartPara >= 0 && !selAnnounced) {
-                    selAnnounced = true;
-                    announce("存在未完成的选区起点，第 " + (selStartPage + 1)
-                            + " 页，可到目标段落选择终点");
-                }
-                if (style.autoSpeak) hideBarQuietly();
-                if (style.autoSpeak && tts.isReady() && !speaking) startSpeak(0, true);
-            });
+            final LayoutEngine e = new LayoutEngine(book, style, w, h, size, density, tf);
+            // 打开书先只排开头几页，界面立刻有字可读；整本剩下的交给后台接着排
+            e.computePrefix(FAST_PAGES, keepPara);
+            ui.post(() -> applyFirstLayout(e, keepPara, buildStartAt));
+            if (!e.fullyCut()) {
+                e.computeRest();
+                // 整本排完后重新分页：页码总数、进度、目录全部生效；正在朗读时不打断
+                ui.post(() -> {
+                    if (engine != e || isFinishing()) return;
+                    if (!speaking) {
+                        pageIndex = e.pageOfPara(currentPara());
+                        clamp();
+                        renderPage(true);
+                    }
+                });
+            }
         }).start();
+    }
+
+    /** 秒开时先排出来供立即显示的页数 */
+    private static final int FAST_PAGES = 8;
+
+    private void applyFirstLayout(LayoutEngine e, final int keepPara, long buildStartAt) {
+        engine = e;
+        if (book.blocks().isEmpty()) {
+            Toast.makeText(this, "这本书没有可显示的内容", Toast.LENGTH_LONG).show();
+            finish();
+            return;
+        }
+        boolean navDuringBuild = userNavAt > buildStartAt;
+        int targetPara = keepPara;
+        if (navAnchorChapter >= 0 && (navDuringBuild || OCR_ACTIVE)) {
+            // 识别期或重建期间用户翻过页：按“章”回位（PDF 章号等于页号，不随识别变化），
+            // 不能拿段落号回位——未识别页只有一行占位，段落号含义完全变了，会把位置拽走。
+            int fp = firstParaOfChapter(navAnchorChapter);
+            if (fp >= 0) targetPara = fp;
+        } else if (OCR_ACTIVE && keepPara > 0 && OCR_DONE > 0
+                && book.chapterOfBlock(Math.min(keepPara, book.blocks().size() - 1)) > OCR_DONE - 1) {
+            // 首次打开时目标页还没认到：停在已识别的最后一页，避免一打开就卡在“正在识别”
+            int fp = firstParaOfChapter(OCR_DONE - 1);
+            if (fp >= 0) targetPara = fp;
+        }
+        pageIndex = targetPara <= 0 ? 0 : e.pageOfPara(targetPara);
+        clamp();
+        navAnchorChapter = chapterIndexOfPage(pageIndex);
+        renderPage(true);
+        if (book != null && book.pdfPath != null && !countsAnnounced) {
+            countsAnnounced = true;
+            int totalPages = book.pdfPageCount;
+            int donePages = Math.max(0, totalPages - pendingPageCount());
+            announce("共 " + totalPages + " 页，已识别 " + donePages + " 页");
+        }
+        hideSplash();
+        startOcrWorker();
+        loadSelection();
+        if (selStartPara >= 0 && !selAnnounced) {
+            selAnnounced = true;
+            announce("存在未完成的选区起点，第 " + (selStartPage + 1)
+                    + " 页，可到目标段落选择终点");
+        }
+        if (style.autoSpeak) hideBarQuietly();
+        if (style.autoSpeak && tts.isReady() && !speaking) startSpeak(0, true);
     }
 
     private void onStyleChanged() {

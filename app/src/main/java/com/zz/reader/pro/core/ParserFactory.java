@@ -7,7 +7,7 @@ import java.io.IOException;
 public class ParserFactory {
 
     public static final String SUPPORTED_TEXT =
-            "支持 EPUB、Kindle 的 MOBI/AZW3/PRC/AZW、PDF（文字版与扫描版，扫描页本地识别）、TXT、FB2、HTML、RTF、DOCX（Word）、XLSX（Excel 表格）、图片（JPG/PNG/WebP/BMP/GIF/TIFF/HEIC，单张或多张合成一本）";
+            "支持 EPUB、Kindle 的 MOBI/AZW3/PRC/AZW、PDF（文字版与扫描版，扫描页本地识别）、TXT、FB2、HTML、RTF、DOCX（Word）、ODT（OpenDocument 文字）、PDB（Palm 纯文本电子书）、MHT、DAISY、XLSX（Excel 表格）、图片（JPG/PNG/WebP/BMP/GIF/TIFF/HEIC/AVIF，单张或多张合成一本）";
 
     public static Book parse(File file, String forcedEncoding, ImageStore images, File mediaDir)
             throws IOException, ParseException {
@@ -52,6 +52,24 @@ public class ParserFactory {
         }
         if (ext.equals("rtf")) return new RtfParser().parse(file, enc, images, mediaDir);
         if (ext.equals("docx")) return new DocxParser().parse(file, enc, images, mediaDir);
+        if (ext.equals("odt") || ext.equals("ott")) return new OdtParser().parse(file, enc, images, mediaDir);
+        if (ext.equals("pdb")) return new PdbParser().parse(file, enc, images, mediaDir);
+        if (ext.equals("doc") || ext.equals("wps") || ext.equals("wpt") || ext.equals("dot")) {
+            throw new ParseException("旧版 Word 二进制文档（DOC/WPS/WPT）在手机上打不开。"
+                    + "请在电脑端用「墨香电子书转换工坊」转成 DOCX 或 EPUB 后再导入");
+        }
+        if (ext.equals("chm")) {
+            throw new ParseException("CHM 帮助文档在手机上打不开。"
+                    + "请在电脑端用「墨香电子书转换工坊」转成 EPUB 后再导入");
+        }
+        if (ext.equals("lit")) {
+            throw new ParseException("LIT 电子书在手机上打不开。"
+                    + "请在电脑端用「墨香电子书转换工坊」转成 EPUB 后再导入");
+        }
+        if (ext.equals("djvu") || ext.equals("djv")) {
+            throw new ParseException("DJVU 是扫描图像格式，手机上不支持。"
+                    + "请在电脑端用「墨香电子书转换工坊」转成 PDF 或 EPUB 后再导入");
+        }
         if (ext.equals("xlsx") || ext.equals("xlsm") || ext.equals("xltx")) {
             return new XlsxParser().parse(file, enc, images, mediaDir);
         }
@@ -92,6 +110,7 @@ public class ParserFactory {
         if (head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4) {
             try (java.util.zip.ZipFile zf = new java.util.zip.ZipFile(file)) {
                 if (zf.getEntry("mimetype") != null) return "epub";
+                if (zf.getEntry("content.xml") != null) return "odt";
                 if (zf.getEntry("word/document.xml") != null) return "docx";
                 if (zf.getEntry("xl/workbook.xml") != null) return "xlsx";
                 java.util.Enumeration<? extends java.util.zip.ZipEntry> en = zf.entries();
@@ -107,6 +126,9 @@ public class ParserFactory {
         }
         if (n >= 60) {
             String type = new String(head, 60, 4, "ISO-8859-1").trim();
+            String creator = new String(head, 64, 4, "ISO-8859-1").trim();
+            // 同样是 TEXt 类型：Palm 数据库的 creator 是 REAd，Kindle 的是 MOBI
+            if (type.equals("TEXt") && creator.equals("REAd")) return "pdb";
             if (type.equals("BOOK") || type.equals("TEXt")) return "mobi";
         }
         String s = new String(head, 0, n, "ISO-8859-1");

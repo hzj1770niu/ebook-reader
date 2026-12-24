@@ -175,6 +175,9 @@ public class MainActivity extends Activity {
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                 "application/vnd.ms-excel",
+                "application/vnd.oasis.opendocument.text",
+                "application/vnd.palm",
+                "application/x-palm-database",
                 "application/x-fictionbook+xml",
                 "application/pdf"
         });
