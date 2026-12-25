@@ -384,6 +384,9 @@ public class OcrEngine {
 
             // 2) 把断成几块的一行合回一行，否则每块只有半行，裁图会把字切掉
             boxes = mergeRows(boxes);
+            // 2.2) 卷曲页残余弯曲拉平：同一行左右两端高低差几十像素时，
+            //      按中心纵坐标排序会把上行右端与下行左端混在一起，行序就乱了
+            baselineDetrend(boxes);
 
             if (ocrDir != null) {
                 try {
@@ -798,6 +801,7 @@ public class OcrEngine {
             ps.height = work.getHeight();
             if (boxes.isEmpty()) return ps;
             boxes = mergeRows(boxes);
+            baselineDetrend(boxes);
 
             if (ocrDir != null) {
                 try {
@@ -1395,6 +1399,24 @@ public class OcrEngine {
             out.add(nb);
         }
         return out;
+    }
+
+    /** 卷曲页残余弯曲：把共同二次趋势从每个框的纵坐标里减掉，判据见 BaselineDetrend */
+    private void baselineDetrend(List<Box> boxes) {
+        int n = boxes.size();
+        if (n < 8) return;
+        float[] cx = new float[n];
+        float[] cy = new float[n];
+        float[] h = new float[n];
+        for (int i = 0; i < n; i++) {
+            Box b = boxes.get(i);
+            cx[i] = b.cx;
+            cy[i] = b.cy;
+            h[i] = b.h;
+        }
+        float[] f = BaselineDetrend.offsets(cx, cy, h);
+        if (f == null) return;
+        for (int i = 0; i < n; i++) boxes.get(i).cy = (float) Math.round((cy[i] - f[i]) * 100f) / 100f;
     }
 
     // ---------------- 检测 ----------------

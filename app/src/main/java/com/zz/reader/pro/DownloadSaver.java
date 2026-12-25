@@ -25,9 +25,9 @@ public class DownloadSaver {
         void onProgress(long done, long total);
     }
 
-    /** 返回真正落盘用的名字，失败抛出异常。 */
-    public static String save(Context c, String wantedName, String mime, InputStream in, Progress p)
-            throws Exception {
+    /** 返回真正落盘用的名字，失败抛出异常。total 小于等于 0 表示长度未知。 */
+    public static String save(Context c, String wantedName, String mime, long total,
+                              InputStream in, Progress p) throws Exception {
         String name = clean(wantedName);
         String type = mime == null || mime.trim().isEmpty()
                 ? "application/octet-stream" : mime.trim();
@@ -47,7 +47,7 @@ public class DownloadSaver {
             try {
                 out = c.getContentResolver().openOutputStream(uri);
                 if (out == null) throw new Exception("无法写入下载目录");
-                copy(in, out, p);
+                copy(in, out, total, p);
             } catch (Exception e) {
                 try {
                     c.getContentResolver().delete(uri, null, null);
@@ -75,7 +75,7 @@ public class DownloadSaver {
         File f = unique(dir, name);
         FileOutputStream out = new FileOutputStream(f);
         try {
-            copy(in, out, p);
+            copy(in, out, total, p);
         } catch (Exception e) {
             try {
                 out.close();
@@ -91,14 +91,14 @@ public class DownloadSaver {
         return f.getName();
     }
 
-    private static void copy(InputStream in, OutputStream out, Progress p) throws Exception {
+    private static void copy(InputStream in, OutputStream out, long total, Progress p) throws Exception {
         byte[] buf = new byte[8192];
         long done = 0;
         int n;
         while ((n = in.read(buf)) > 0) {
             out.write(buf, 0, n);
             done += n;
-            if (p != null) p.onProgress(done, -1);
+            if (p != null) p.onProgress(done, total);
         }
         out.flush();
     }

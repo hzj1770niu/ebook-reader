@@ -51,7 +51,7 @@ import javax.net.ssl.X509TrustManager;
 public class PcWebActivity extends Activity {
 
     private static final int REQ_STORAGE = 3003;
-    private static final long BLOB_LIMIT = 60L * 1024 * 1024;
+    private static final long BLOB_LIMIT = 8L * 1024 * 1024;
 
     private WebView web;
     private ProgressBar bar;
@@ -88,6 +88,14 @@ public class PcWebActivity extends Activity {
         s.setDisplayZoomControls(false);
         s.setCacheMode(WebSettings.LOAD_NO_CACHE);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_ALWAYS_ALLOW);
+        // 手机网页会为了绕开外部浏览器的证书校验，把下载链接提前抓成 blob 再给用户点。
+        // App 内置 WebView 本身已信任电脑的自签证书，走 blob 只会变成 base64 过桥：
+        // 几十兆的文件要占好几倍内存，被系统直接杀掉，什么提示都没有。
+        // 把 UA 里的 Chrome 字样换掉，让网页跳过预取，下载回到直链流式写盘。
+        String ua = s.getUserAgentString();
+        if (ua != null && !ua.contains("MoxiangApp/")) {
+            s.setUserAgentString(ua.replace("Chromium/", "MoxiangApp/").replace("Chrome/", "MoxiangApp/"));
+        }
         if (Build.VERSION.SDK_INT >= 21) {
             CookieManager.getInstance().setAcceptThirdPartyCookies(web, true);
         }
@@ -110,6 +118,11 @@ public class PcWebActivity extends Activity {
         web.setWebViewClient(new WebViewClient() {
             @Override
             public boolean shouldOverrideUrlLoading(WebView v, String u) {
+                // 下载直链不能当页面加载，否则只会把文件内容顶成一屏乱码。
+                if (u != null && u.contains("/download/")) {
+                    startNetwork(u, null, null, null);
+                    return true;
+                }
                 // 站内跳转一律在本窗口打开，不外跳到浏览器，保持"没有地址栏"的体验。
                 v.loadUrl(u);
                 return true;
@@ -139,8 +152,12 @@ public class PcWebActivity extends Activity {
             public void onDownloadStart(String u, String ua, String cd, String mime, long len) {
                 if (u == null) return;
                 if (u.startsWith("blob:")) {
-                    // 交给注入脚本取回内容
+                    // 兜底：正常情况已经不会走到这里，链接保持直链。
                     String name = guessName(cd, u, mime);
+                    if (len > BLOB_LIMIT) {
+                        say("这个文件较大，手机端存不下，请在电脑上直接导出后拷过来");
+                        return;
+                    }
                     say("正在准备文件");
                     web.evaluateJavascript("try{window.__mxBlobFetch&&window.__mxBlobFetch("
                             + q(u) + "," + q(name) + ")}catch(e){}", null);
@@ -191,7 +208,7 @@ public class PcWebActivity extends Activity {
     private void startNetwork(final String u, final String ua, final String cd, final String mime) {
         final String name = guessName(cd, u, mime);
         say("开始下载 " + name);
-        showBar(0, true);
+        showBar(-1, true);
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -199,13 +216,14 @@ public class PcWebActivity extends Activity {
                 HttpURLConnection conn = null;
                 try {
                     conn = open(u, ua);
-                    long total = conn.getContentLength();
+                    final long total = conn.getContentLength();
                     in = conn.getInputStream();
-                    final String saved = DownloadSaver.save(PcWebActivity.this, name, mime, in,
+                    if (total > 0) showBar(0, true);
+                    final String saved = DownloadSaver.save(PcWebActivity.this, name, mime, total, in,
                             new DownloadSaver.Progress() {
                                 @Override
                                 public void onProgress(long done, long t) {
-                                    if (t > 0) showBar((int) (done * 100 / t), true);
+                                    if (t > 0) showBar((int) (Math.min(done, t) * 100 / t), true);
                                 }
                             });
                     runOnUiThread(new Runnable() {
@@ -216,11 +234,12 @@ public class PcWebActivity extends Activity {
                         }
                     });
                 } catch (final Exception e) {
+                    final String why = brief(e);
                     runOnUiThread(new Runnable() {
                         @Override
                         public void run() {
                             showBar(0, false);
-                            say("下载失败，请确认电脑上的软件还在运行、网络没断开");
+                            say("下载失败：" + why);
                         }
                     });
                 } finally {
@@ -237,11 +256,23 @@ public class PcWebActivity extends Activity {
         }).start();
     }
 
+    /** 失败原因只留一句能听懂的话，别把整段异常原文播出来。 */
+    private static String brief(Exception e) {
+        if (e == null) return "未知原因";
+        if (e instanceof java.net.SocketTimeoutException) return "连接电脑超时，请确认电脑端软件还在运行";
+        if (e instanceof java.net.UnknownHostException) return "找不到这台电脑，请确认手机和电脑在同一个网络";
+        if (e instanceof java.net.ConnectException) return "连不上电脑，请确认电脑端软件还在运行";
+        String m = e.getMessage();
+        if (m == null || m.trim().isEmpty()) m = e.getClass().getSimpleName();
+        m = m.trim().replace("\n", " ");
+        return m.length() > 60 ? m.substring(0, 60) : m;
+    }
+
     private HttpURLConnection open(String u, String ua) throws Exception {
         URL real = new URL(u);
         HttpURLConnection conn = (HttpURLConnection) real.openConnection();
         conn.setConnectTimeout(8000);
-        conn.setReadTimeout(30000);
+        conn.setReadTimeout(120000);
         conn.setInstanceFollowRedirects(true);
         if (conn instanceof HttpsURLConnection) {
             HttpsURLConnection h = (HttpsURLConnection) conn;
@@ -292,7 +323,7 @@ public class PcWebActivity extends Activity {
                         java.io.ByteArrayInputStream in = new java.io.ByteArrayInputStream(data);
                         final String saved = DownloadSaver.save(PcWebActivity.this,
                                 name == null || name.isEmpty() ? "download" : name,
-                                mime, in, null);
+                                mime, data.length, in, null);
                         in.close();
                         runOnUiThread(new Runnable() {
                             @Override
@@ -349,9 +380,13 @@ public class PcWebActivity extends Activity {
             @Override
             public void run() {
                 if (bar == null) return;
-                bar.setIndeterminate(false);
                 bar.setMax(100);
-                bar.setProgress(Math.max(0, Math.min(100, pct)));
+                if (pct < 0) {
+                    bar.setIndeterminate(true);
+                } else {
+                    bar.setIndeterminate(false);
+                    bar.setProgress(Math.max(0, Math.min(100, pct)));
+                }
                 bar.setVisibility(visible ? View.VISIBLE : View.GONE);
             }
         });
