@@ -295,6 +295,19 @@ public class MainActivity extends Activity {
         addLibNote.setPadding(0, 0, 0, dp(8));
         box.addView(addLibNote);
 
+        Button diagPos = new Button(this);
+        diagPos.setText("导出阅读位置诊断");
+        diagPos.setMinHeight(dp(52));
+        diagPos.setOnClickListener(v -> exportPosDiag());
+        box.addView(diagPos);
+
+        TextView diagNote = new TextView(this);
+        diagNote.setTextSize(13);
+        diagNote.setText("记录每次打开与保存的位置数字，导出到下载目录，用于核对位置不准的原因，不含正文。");
+        diagNote.setFocusable(true);
+        diagNote.setPadding(0, 0, 0, dp(8));
+        box.addView(diagNote);
+
         Button clearOcr = new Button(this);
         clearOcr.setText("清除已识别图书");
         clearOcr.setMinHeight(dp(52));
@@ -971,6 +984,26 @@ public class MainActivity extends Activity {
         if (bytes < 1024L * 1024) return (bytes / 1024) + " KB";
         if (bytes < 1024L * 1024 * 1024) return String.format("%.1f MB", bytes / 1048576f);
         return String.format("%.2f GB", bytes / 1073741824f);
+    }
+
+    /** 把阅读位置诊断写进下载目录，用户直接把文件发回来即可定位 */
+    private void exportPosDiag() {
+        StringBuilder sb = new StringBuilder();
+        sb.append("包名 ").append(getPackageName()).append('\n');
+        sb.append("版本 ").append(BuildConfig.VERSION_NAME).append('\n');
+        java.util.List<String> log = ReaderActivity.POS_LOG;
+        synchronized (log) {
+            for (String line : log) sb.append(line).append('\n');
+        }
+        if (log.isEmpty()) sb.append("（本次开机后还没有打开过书）\n");
+        try {
+            String name = DownloadSaver.save(this, "阅读位置诊断.txt", "text/plain",
+                    sb.toString().getBytes("UTF-8").length,
+                    new java.io.ByteArrayInputStream(sb.toString().getBytes("UTF-8")), null);
+            announce("已导出到下载目录：" + name);
+        } catch (Throwable e) {
+            announce("导出失败：" + (e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+        }
     }
 
     private void confirmClearOcr() {
