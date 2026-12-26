@@ -6,12 +6,10 @@ import com.zz.reader.pro.core.Book;
 import com.zz.reader.pro.core.EncodingDetector;
 import com.zz.reader.pro.core.ImageStore;
 import com.zz.reader.pro.core.ParseException;
-import com.zz.reader.pro.core.ParserFactory;
 
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.List;
 

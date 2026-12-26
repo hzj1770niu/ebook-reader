@@ -69,10 +69,6 @@ public class NotesStore {
         return null;
     }
 
-    public boolean isMarked(String uri, int para) {
-        Item it = find(uri, para);
-        return it != null && it.mark;
-    }
 
     /** 切换这一段的标记；这一段只有笔记没有标记时，标记与笔记并存 */
     public boolean toggleMark(String uri, int para, int page, String chapter, String text) {

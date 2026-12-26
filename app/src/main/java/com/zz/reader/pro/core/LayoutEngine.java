@@ -124,9 +124,6 @@ public class LayoutEngine {
         paras.addAll(out);
     }
 
-    public void compute() {
-        computePrefix(Integer.MAX_VALUE, Integer.MAX_VALUE);
-    }
 
     /**
      * 只排到「够读」为止：先在排版线程里把开头几页量出来，界面立刻可以显示，
@@ -312,14 +309,6 @@ public class LayoutEngine {
         return paraIndex <= 0 ? 0 : pages.size() - 1;
     }
 
-    public int pageForPercent(int percent) {
-        if (pages.isEmpty()) return 0;
-        int target = Math.round(totalChars * percent / 100f);
-        for (int i = 0; i < pages.size(); i++) {
-            if (pages.get(i).firstChar >= target) return i;
-        }
-        return pages.size() - 1;
-    }
 
     /** 剩余阅读时间估算，按每分钟 300 个汉字 */
     public int minutesLeft(int pageIndex, int percent) {

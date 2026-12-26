@@ -454,10 +454,6 @@ public class PdfBookParser implements BookParser {
         return false;
     }
 
-    /** 收集全本的行。中途遇到坏页就从下一页接着扫，不让一处异常把后面所有页吞掉 */
-    private static List<Line> collectLines(PDDocument doc, int pageCount) {
-        return collectLinesRange(doc, 1, pageCount);
-    }
 
     /** 只读 from..to 这几页的逐字坐标；打开时先读开头，后台补读后面的页都用它 */
     private static List<Line> collectLinesRange(PDDocument doc, int fromPage, int toPage) {
@@ -498,9 +494,6 @@ public class PdfBookParser implements BookParser {
         return all;
     }
 
-    private static java.util.HashMap<Integer, Float> pageHeights(PDDocument doc, int pageCount) {
-        return pageHeightsRange(doc, 1, pageCount);
-    }
 
     private static java.util.HashMap<Integer, Float> pageHeightsRange(PDDocument doc, int fromPage, int toPage) {
         java.util.HashMap<Integer, Float> m = new java.util.HashMap<>();
@@ -731,14 +724,6 @@ public class PdfBookParser implements BookParser {
         }
     }
 
-    private static void writeFile(File f, String text) {
-        try {
-            java.io.FileOutputStream out = new java.io.FileOutputStream(f);
-            out.write(text.getBytes("UTF-8"));
-            out.close();
-        } catch (Throwable ignore) {
-        }
-    }
 
     /**
      * 把这一页里内嵌的插图取出来，保存成图片文件，插在本页文字后面。

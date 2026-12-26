@@ -2,8 +2,6 @@ package com.zz.reader.pro;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.Intent;
-import android.net.Uri;
 import android.os.Build;
 import android.widget.Toast;
 
@@ -20,9 +18,6 @@ import java.net.URL;
  * 不下载、不安装、不上传任何本机信息。
  */
 public class UpdateChecker {
-
-    /** 发布页，清单全不通的时候让用户自己去翻 */
-    private static final String RELEASE_PAGE = "https://github.com/hzj1770niu/ebook-reader/releases";
 
     /**
      * 版本清单的多个来源，按顺序尝试：
@@ -248,24 +243,6 @@ public class UpdateChecker {
         return out.toString().trim();
     }
 
-    /** 取某一版自己的那一段 */
-    static String sectionOf(String changelog, String version) {
-        if (changelog == null) return "";
-        String want = version.startsWith("v") || version.startsWith("V") ? version.substring(1) : version;
-        StringBuilder out = new StringBuilder();
-        boolean in = false;
-        for (String raw : changelog.split("\n")) {
-            String t = raw.trim();
-            if (t.matches("v?[0-9]+(\\.[0-9]+)*")) {
-                String ver = t.startsWith("v") || t.startsWith("V") ? t.substring(1) : t;
-                in = ver.equals(want);
-                if (in) out.append(t);
-                continue;
-            }
-            if (in && !t.isEmpty()) out.append("\n").append(t);
-        }
-        return out.toString().trim();
-    }
 
     /** 更新日志：按当前版本过滤，只写比当前版本高的；已经最新就写当前这一版 */
     public static void showChangelog(final Activity act) {
@@ -303,15 +280,4 @@ public class UpdateChecker {
         }).start();
     }
 
-    private static void openLink(Activity act, String url) {
-        if (url == null || url.isEmpty()) {
-            Toast.makeText(act, "更新清单中缺少下载地址", Toast.LENGTH_SHORT).show();
-            return;
-        }
-        try {
-            act.startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
-        } catch (Exception e) {
-            Toast.makeText(act, "打不开链接：" + e.getMessage(), Toast.LENGTH_LONG).show();
-        }
-    }
 }

@@ -115,7 +115,6 @@ public class OcrEngine {
         det = env.createSession(ModelAssets.prepare(c, "ocr/det5.onnx", "det5.onnx").getAbsolutePath(), opts);
         cls = env.createSession(ModelAssets.prepare(c, "ocr/cls.onnx", "cls.onnx").getAbsolutePath(), opts);
         // 识别用 server 版模型：同尺寸输入，认得更准，体积大一些但字错得少。
-        // v6 small 在真机上会把碎框凑成单字、整页判空，已弃用，不再进入这条主链。
         OrtSession recBig = null;
         Throwable bigFail = null;
         try {
@@ -133,7 +132,6 @@ public class OcrEngine {
         }
         rec = recBig;
         String keyName = "ocr/keys5.txt";
-        v6 = false;
         detInput = det.getInputNames().iterator().next();
         clsInput = cls.getInputNames().iterator().next();
         recInput = rec.getInputNames().iterator().next();
@@ -208,7 +206,7 @@ public class OcrEngine {
             File dir = new File(c.getFilesDir(), "models");
             long det = len(new File(dir, "det5.onnx"));
             long lay = len(new File(dir, "layout.onnx"));
-            long rec = len(new File(dir, fast ? "rec5.onnx" : "rec6.onnx"));
+            long rec = len(new File(dir, fast ? "rec5.onnx" : "rec_server.onnx"));
             return "v" + (fast ? "f" : "s") + "-" + det + "-" + lay + "-" + rec;
         } catch (Throwable e) {
             return "v" + (fast ? "f" : "s");
@@ -250,43 +248,6 @@ public class OcrEngine {
         float cx, cy, w, h, angle;
     }
 
-    // ---------------- 主流程 ----------------
-
-    /**
-     * 取景对齐用：把画面里所有文字框合并成一个整体范围，判断偏左偏右、太近太远。
-     * 返回 7 个 0 到 1 的归一化值：左、上、右、下、文字块数、中心 x、中心 y；没看到文字返回 null。
-     */
-    public float[] textRegion(Bitmap src) throws Exception {
-        if (src == null || src.isRecycled()) return null;
-        java.util.List<Box> boxes = detect(src);
-        if (boxes == null || boxes.isEmpty()) return null;
-        float minX = Float.MAX_VALUE, minY = Float.MAX_VALUE;
-        float maxX = -1f, maxY = -1f;
-        for (Box b : boxes) {
-            float l = b.cx - b.w / 2f;
-            float t = b.cy - b.h / 2f;
-            float r = b.cx + b.w / 2f;
-            float bb = b.cy + b.h / 2f;
-            if (l < minX) minX = l;
-            if (t < minY) minY = t;
-            if (r > maxX) maxX = r;
-            if (bb > maxY) maxY = bb;
-        }
-        int w = src.getWidth(), h = src.getHeight();
-        float[] res = new float[7];
-        res[0] = clamp01(minX / w);
-        res[1] = clamp01(minY / h);
-        res[2] = clamp01(maxX / w);
-        res[3] = clamp01(maxY / h);
-        res[4] = boxes.size();
-        res[5] = (res[0] + res[2]) / 2f;
-        res[6] = (res[1] + res[3]) / 2f;
-        return res;
-    }
-
-    private static float clamp01(float v) {
-        return v < 0f ? 0f : (v > 1f ? 1f : v);
-    }
 
     public String recognize(Bitmap src) throws Exception {
         return recognize(src, null, 0);
@@ -1779,21 +1740,6 @@ public class OcrEngine {
         return ctc(out[0], dict);
     }
 
-    private String recOne(Bitmap img, int rw, int rh) throws Exception {
-        try {
-            float[] data = toTensorInput(img, rw, rh, new float[]{0.5f, 0.5f, 0.5f},
-                    new float[]{0.5f, 0.5f, 0.5f});
-            float[][][] out;
-            try (OnnxTensor in = OnnxTensor.createTensor(env, FloatBuffer.wrap(data), new long[]{1, 3, rh, rw});
-                 OrtSession.Result r = rec.run(Collections.singletonMap(recInput, in))) {
-                out = (float[][][]) r.get(0).getValue();
-            }
-            if (out == null || out.length == 0 || out[0] == null) return "";
-            return ctc(out[0], keys);
-        } finally {
-            img.recycle();
-        }
-    }
 
     private Bitmap rotatedCrop(Bitmap src, Box b, int cw, int ch) {
         Bitmap out = Bitmap.createBitmap(cw, ch, Bitmap.Config.ARGB_8888);

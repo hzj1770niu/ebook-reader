@@ -100,11 +100,6 @@ public class Chapter {
         return "。！？；…．!?」』”\"）)】》".indexOf(c) >= 0;
     }
 
-    private static int countLines(StringBuilder sb) {
-        int n = 1;
-        for (int i = 0; i < sb.length(); i++) if (sb.charAt(i) == '\n') n++;
-        return n;
-    }
 
     private void flush(StringBuilder cur) {
         String v = cur.toString().trim();

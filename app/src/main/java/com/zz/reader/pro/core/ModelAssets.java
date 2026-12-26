@@ -46,14 +46,6 @@ public class ModelAssets {
         }
     }
 
-    /** 已经解压过的模型，占多大 */
-    public static long usedBytes(Context c) {
-        File dir = new File(c.getFilesDir(), DIR);
-        long total = 0;
-        File[] ls = dir.listFiles();
-        if (ls != null) for (File f : ls) total += f.length();
-        return total;
-    }
 
     public static void clear(Context c) {
         File dir = new File(c.getFilesDir(), DIR);

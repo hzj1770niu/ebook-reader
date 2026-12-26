@@ -6,8 +6,6 @@ import java.io.IOException;
 
 public class ParserFactory {
 
-    public static final String SUPPORTED_TEXT =
-            "支持 EPUB、Kindle 的 MOBI/AZW3/PRC/AZW、PDF（文字版与扫描版，扫描页本地识别）、TXT、FB2、HTML、RTF、DOCX（Word）、ODT（OpenDocument 文字）、PDB（Palm 纯文本电子书）、MHT、DAISY、XLSX（Excel 表格）、图片（JPG/PNG/WebP/BMP/GIF/TIFF/HEIC/AVIF，单张或多张合成一本）";
 
     public static Book parse(File file, String forcedEncoding, ImageStore images, File mediaDir)
             throws IOException, ParseException {

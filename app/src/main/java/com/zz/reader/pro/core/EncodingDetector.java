@@ -28,9 +28,6 @@ public final class EncodingDetector {
     public static final String UTF16LE = "UTF-16LE";
     public static final String UTF16BE = "UTF-16BE";
 
-    /** 可供用户手动指定的编码列表 */
-    public static final String[] CHOICES = {"自动检测", UTF8, GB18030, "GBK", BIG5, UTF16LE, UTF16BE};
-
     private EncodingDetector() {
     }
 

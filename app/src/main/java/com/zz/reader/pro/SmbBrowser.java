@@ -42,13 +42,6 @@ public class SmbBrowser {
         return slash >= 0 ? h.substring(0, slash) : h;
     }
 
-    /** 地址里是否只写了主机、没有共享名 */
-    public static boolean isRoot(String url) {
-        String h = url == null ? "" : url.trim();
-        if (h.startsWith("smb://")) h = h.substring(6);
-        while (h.endsWith("/")) h = h.substring(0, h.length() - 1);
-        return h.indexOf('/') < 0;
-    }
 
     /** 把用户填的地址规范成 smb://host/share/path/ 形式 */
     public static String norm(String host) {

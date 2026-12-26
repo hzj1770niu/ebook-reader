@@ -131,9 +131,6 @@ public class Book {
         return "";
     }
 
-    public int blockCount() {
-        return blocks().size();
-    }
 
     public int totalChars() {
         int total = 0;

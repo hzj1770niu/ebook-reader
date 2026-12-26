@@ -7,9 +7,7 @@ import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.List;
 import java.util.Map;
 
 /** FB2（FictionBook）解析，含封面与插图（<binary> 里的图片） */
@@ -162,13 +160,6 @@ public class Fb2Parser implements BookParser {
         return null;
     }
 
-    private static String attrLower(XmlPullParser p, String name) {
-        for (int i = 0; i < p.getAttributeCount(); i++) {
-            String n = p.getAttributeName(i);
-            if (n != null && n.equalsIgnoreCase(name)) return p.getAttributeValue(i);
-        }
-        return null;
-    }
 
     private static String readText(XmlPullParser p) throws Exception {
         StringBuilder sb = new StringBuilder();

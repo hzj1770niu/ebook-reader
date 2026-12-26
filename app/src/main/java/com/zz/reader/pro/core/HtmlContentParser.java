@@ -1,7 +1,5 @@
 package com.zz.reader.pro.core;
 
-import java.util.ArrayList;
-import java.util.List;
 
 /**
  * 把 XHTML/HTML 解析成"文本段 + 插图"的块序列。

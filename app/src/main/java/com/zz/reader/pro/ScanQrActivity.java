@@ -15,7 +15,6 @@ import android.os.Looper;
 import android.provider.MediaStore;
 import android.view.Surface;
 import android.view.TextureView;
-import android.widget.Button;
 import android.widget.TextView;
 import android.widget.Toast;
 

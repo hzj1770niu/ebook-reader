@@ -68,9 +68,4 @@ public class FileUtils {
         return last == null ? "" : last;
     }
 
-    public static String humanSize(long bytes) {
-        if (bytes < 1024) return bytes + " 字节";
-        if (bytes < 1024 * 1024) return (bytes / 1024) + " KB";
-        return String.format(java.util.Locale.CHINA, "%.1f MB", bytes / 1024.0 / 1024.0);
-    }
 }

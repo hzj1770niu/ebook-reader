@@ -170,9 +170,6 @@ public class BookEpubWriter {
         return keep.size();
     }
 
-    private static String altOf(Chapter.Item it) {
-        return it.alt == null ? "插图" : it.alt;
-    }
 
 
 

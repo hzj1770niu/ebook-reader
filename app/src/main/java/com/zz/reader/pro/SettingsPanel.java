@@ -2,7 +2,6 @@ package com.zz.reader.pro;
 
 import android.app.Activity;
 import android.app.AlertDialog;
-import android.content.DialogInterface;
 import android.util.TypedValue;
 import android.view.ViewGroup;
 import android.widget.Button;

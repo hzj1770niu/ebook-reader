@@ -5,8 +5,6 @@ import android.content.SharedPreferences;
 
 import com.zz.reader.pro.core.PageStyle;
 
-import java.util.ArrayList;
-import java.util.List;
 
 /** 全部阅读设置在本地保存，退出应用、换书都沿用 */
 public class Prefs {
@@ -47,16 +45,6 @@ public class Prefs {
         sp = c.getApplicationContext().getSharedPreferences(NAME, Context.MODE_PRIVATE);
     }
 
-    private static boolean isA11yOn(Context c) {
-        try {
-            android.view.accessibility.AccessibilityManager am =
-                    (android.view.accessibility.AccessibilityManager)
-                            c.getApplicationContext().getSystemService(Context.ACCESSIBILITY_SERVICE);
-            return am != null && am.isTouchExplorationEnabled();
-        } catch (Throwable t) {
-            return false;
-        }
-    }
 
     public PageStyle style() {
         PageStyle s = new PageStyle();
@@ -115,25 +103,11 @@ public class Prefs {
                 .apply();
     }
 
-    /** 读屏在用时，默认走连续流（读屏可以一路连续听下去）；关掉读屏默认走分页 */
-    private boolean touchExplorationOn() {
-        try {
-            android.view.accessibility.AccessibilityManager am =
-                    (android.view.accessibility.AccessibilityManager)
-                            ctx.getSystemService(android.content.Context.ACCESSIBILITY_SERVICE);
-            return am != null && am.isTouchExplorationEnabled();
-        } catch (Throwable t) {
-            return false;
-        }
-    }
 
     private int get(String key, int def) {
         return sp.getInt(key, def);
     }
 
-    public String encodingChoice() {
-        return sp.getString("encoding", "自动检测");
-    }
 
     public boolean ocrBg() {
         return sp.getBoolean("bg_ocr", true);
@@ -143,9 +117,6 @@ public class Prefs {
         sp.edit().putBoolean("bg_ocr", v).apply();
     }
 
-    public boolean autoUpdate() {
-        return sp.getBoolean("auto_update", true);
-    }
 
     public boolean proofOcr() {
         return sp.getBoolean("ocr_proof", false);
@@ -191,34 +162,11 @@ public class Prefs {
         sp.edit().putString("tts_engine", pkg == null ? "" : pkg).apply();
     }
 
-    /** 在线语音（微软）：联网时优先使用，断网或失败自动回退系统语音 */
-    public boolean ttsOnline() {
-        return sp.getBoolean("tts_online", false);
-    }
 
-    public void setTtsOnline(boolean v) {
-        sp.edit().putBoolean("tts_online", v).apply();
-    }
 
-    /** 在线语音源：auto 微软优先、失败改用百度；ms 只用微软；bd 只用百度 */
-    public String ttsSource() {
-        String v = sp.getString("tts_source", "auto");
-        return v == null ? "auto" : v;
-    }
 
-    public void setTtsSource(String v) {
-        sp.edit().putString("tts_source", v).apply();
-    }
 
-    /** 在线语音音色 id；空字符串表示默认晓晓 */
-    public String ttsVoice() {
-        String v = sp.getString("tts_voice", "");
-        return v == null ? "" : v;
-    }
 
-    public void setTtsVoice(String id) {
-        sp.edit().putString("tts_voice", id == null ? "" : id).apply();
-    }
 
     /** 书库排序：0 按最近打开，1 按名称，2 按加入先后 */
     public int sortMode() {
@@ -263,16 +211,6 @@ public class Prefs {
     public static final String[] ENCODINGS =
             {"自动检测", "UTF-8", "GB18030", "GBK", "BIG5", "UTF-16LE", "UTF-16BE"};
 
-    public List<String> themes() {
-        List<String> l = new ArrayList<>();
-        l.add("白底黑字");
-        l.add("护眼米黄");
-        l.add("浅绿护眼");
-        l.add("深色");
-        l.add("纯黑");
-        l.add("黑底黄字高对比");
-        return l;
-    }
 
     // ---- 在线识别（使用者自己填的 Key，只存在本机） ----
 
@@ -300,10 +238,6 @@ public class Prefs {
         sp.edit().putBoolean("online_enabled", on).apply();
     }
 
-    /** 本月已经用了几次在线识别，跨月自动归零，只在本机记账 */
-    public int onlineUsed() {
-        return onlineUsedThisMonth();
-    }
 
     /** 手动校准：把本机记账改成指定数，用于跟控制台对齐 */
     public void setOnlineUsed(int n) {
@@ -340,18 +274,8 @@ public class Prefs {
         sp.edit().putString("online_ym", ym()).putInt("online_used", n).apply();
     }
 
-    /** 拍照后先做图像清晰化再认字，默认开 */
-    public boolean scanEnhance() {
-        return sp.getBoolean("scan_enhance", true);
-    }
 
-    public void setScanEnhance(boolean on) {
-        sp.edit().putBoolean("scan_enhance", on).apply();
-    }
 
-    public boolean scanAutoRead() {
-        return sp.getBoolean("scan_auto_read", true);
-    }
 
     public void setScanAutoRead(boolean on) {
         sp.edit().putBoolean("scan_auto_read", on).apply();
@@ -363,9 +287,6 @@ public class Prefs {
         return true;
     }
 
-    public void setWatermarkFilter(boolean on) {
-        sp.edit().putBoolean("watermark_filter", on).apply();
-    }
 
     public boolean onlinePrecise() {
         return sp.getBoolean("online_precise", false);

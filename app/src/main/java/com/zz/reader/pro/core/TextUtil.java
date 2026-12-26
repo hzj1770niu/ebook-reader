@@ -524,11 +524,6 @@ public final class TextUtil {
         return null;
     }
 
-    /** 粗略估算一行能放多少字（中文按 1 字宽，西文按 0.55 字宽） */
-    public static int estimateCharsPerLine(int widthPx, float textSizePx) {
-        if (textSizePx <= 0) return 20;
-        return Math.max(4, (int) Math.floor(widthPx / textSizePx));
-    }
 
     public static boolean looksLikeChapterTitle(String line) {
         return isChapterTitle(line);

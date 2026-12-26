@@ -18,7 +18,6 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.animation.AlphaAnimation;
-import android.widget.AdapterView;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
 import android.widget.EditText;
@@ -90,8 +89,6 @@ public class ReaderActivity extends Activity {
 
     // 手势
     private boolean twoFingerArmed = false;
-    private float gestureStartX;
-    private float gestureStartY;
     private final float[] fingerStartX = new float[4];
     private final float[] fingerStartY = new float[4];
     private final int[] fingerId = {-1, -1, -1, -1};
@@ -1230,8 +1227,6 @@ public class ReaderActivity extends Activity {
         }
     }
 
-    private static final String ZERO_WIDTH = "\u200b";
-
     private boolean sentinelBusy = false;
     private int lastFocusedPara = -1;
     private Runnable pendingFlip = null;
@@ -1627,21 +1622,6 @@ public class ReaderActivity extends Activity {
         }, 260);
     }
 
-    /** 滚屏后把读屏焦点送到新一屏的第一段，连续朗读才会接着往下走 */
-    private void scrollNextA11yFocus() {
-        ui.postDelayed(() -> {
-            if (!flowActive()) return;
-            int sy = scroll.getScrollY();
-            // 只取屏幕上方刚露出的那一段，交给读屏接着念，不往后跳
-            for (int i = 0; i < contentArea.getChildCount(); i++) {
-                View v = contentArea.getChildAt(i);
-                if (v == null || v.getVisibility() != View.VISIBLE) continue;
-                if (v.getBottom() < sy + dp(24)) continue;
-                v.performAccessibilityAction(AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS, null);
-                break;
-            }
-        }, 320);
-    }
 
     /** 连续流里"翻一页"就是滚一屏；滚到底就接着追加下一批 */
     private void flowScrollScreen(boolean forward) {
@@ -1684,22 +1664,6 @@ public class ReaderActivity extends Activity {
         return Math.max(0, flowPageSentenceStart.get(idx));
     }
 
-    private List<String> mergeSentences(List<String> in) {
-        List<String> out = new ArrayList<>();
-        if (in == null) return out;
-        StringBuilder sb = new StringBuilder();
-        for (String t : in) {
-            if (t == null || t.trim().isEmpty()) continue;
-            String v = t.trim();
-            if (sb.length() > 0 && sb.length() + v.length() > 90) {
-                out.add(sb.toString());
-                sb.setLength(0);
-            }
-            sb.append(v);
-        }
-        if (sb.length() > 0) out.add(sb.toString());
-        return out;
-    }
 
     private void addImageBlock(Book.Block b, int paraIndex) {
         int areaW = contentArea.getWidth();
@@ -1764,16 +1728,6 @@ public class ReaderActivity extends Activity {
         contentArea.startAnimation(a);
     }
 
-    private String lastAnnouncedChapter = null;
-
-    /** 翻页只报"换到哪一章"，不报页码；朗读进行中一律不出声，免得打断 */
-    private void announceChapterIfChanged(String chapter) {
-        if (speaking || splashVisible) return;
-        String c = chapter == null ? "" : chapter.trim();
-        if (c.equals(lastAnnouncedChapter == null ? "" : lastAnnouncedChapter)) return;
-        lastAnnouncedChapter = c;
-        if (!c.isEmpty()) announce("当前章节：" + c);
-    }
 
     /** 「重新识别」：仅识别当前这一页，本地还是在线这一次自己选，选完不记，下次默认回到本地 */
     private void askReOcr() {
@@ -2390,7 +2344,6 @@ public class ReaderActivity extends Activity {
 
     private static final int REQ_EXPORT_EPUB = 9103;
     private static final int REQ_EXPORT_TEXT_EPUB = 9104;
-    private volatile boolean epubCancel;
     private boolean pendingEpubFast;
     private AlertDialog epubDialog;
 
@@ -2871,9 +2824,6 @@ public class ReaderActivity extends Activity {
         goPage(pageIndex - 1);
     }
 
-    private void toggleBar() {
-        setBarVisible(!barVisible);
-    }
 
     private void hideBarQuietly() {
         barVisible = false;
@@ -3072,16 +3022,6 @@ public class ReaderActivity extends Activity {
         return super.dispatchTouchEvent(ev);
     }
 
-    /**
-     * 单指横向滑动是否够格算翻页。两种模式用同一套宽松标准：
-     * 横移满 32dp、且横向明显大于竖向（0.6 倍）就算。斜着滑一点也认，
-     * 只有竖着往上推（横向很小）才交给滚动。
-     */
-    private boolean isHorizontalSwipe(float dx, float dy) {
-        // 只看横向位移，不看竖向：竖向滚动时手的横向漂移很少超过 32dp，
-        // 而斜着滑、手抖、滑得慢这些情况都可能让竖向分量偏大，再叠一个比例条件就会漏判。
-        return Math.abs(dx) >= dp(32);
-    }
 
     private void rememberBothFingers(MotionEvent ev, boolean reset) {
         if (reset) {
@@ -3112,11 +3052,6 @@ public class ReaderActivity extends Activity {
         return -1;
     }
 
-    private boolean isTouchExplorationOn() {
-        android.view.accessibility.AccessibilityManager am =
-                (android.view.accessibility.AccessibilityManager) getSystemService(ACCESSIBILITY_SERVICE);
-        return am != null && am.isTouchExplorationEnabled();
-    }
 
     private boolean isTap(MotionEvent ev) {
         float dx = Math.abs(ev.getX() - downX);
@@ -3788,19 +3723,6 @@ public class ReaderActivity extends Activity {
         return false;
     }
 
-    /** 朗读中跳到上一句或下一句，从那一句继续念下去 */
-    private void speakRelativeSentence(int step) {
-        if (sentences == null || sentences.isEmpty()) return;
-        int idx = tts.currentIndex();
-        if (idx < 0) idx = 0;
-        int target = idx + step;
-        if (target < 0) target = 0;
-        if (target >= sentences.size()) {
-            announce("已经是本页最后一句");
-            return;
-        }
-        startSpeak(target, true);
-    }
 
     /**
      * 音量键朗读导航：朗读中往下念一段或一句；暂停状态下只念一个单位就停下。
@@ -4099,15 +4021,6 @@ public class ReaderActivity extends Activity {
         return 0;
     }
 
-    private void speakOneSentence(int index) {
-        continuous = false;
-        speaking = true;
-        speakSession = true;
-        lastSpokenIdx = index;
-        updateSpeakButton();
-        tts.setSpeed(style.ttsSpeed);
-        tts.speakSingle(sentences, index, style.ttsSpeed);
-    }
 
     private void closeSpeakBar() {
         speakSession = false;
@@ -4145,20 +4058,6 @@ public class ReaderActivity extends Activity {
         return -1;
     }
 
-    /** 段落首句在当前朗读句表中的位置 */
-    private int sentenceIndexOfPara(int para) {
-        if (engine == null || sentences == null || sentences.isEmpty()) return 0;
-        Book.Block b = engine.para(para);
-        if (b == null || b.text == null) return 0;
-        java.util.List<String> parts = TextUtil.splitSentences(b.text);
-        if (parts.isEmpty()) return 0;
-        String head = parts.get(0).trim();
-        for (int i = 0; i < sentences.size(); i++) {
-            String cur = sentences.get(i).trim();
-            if (cur.startsWith(head) || head.startsWith(cur)) return i;
-        }
-        return 0;
-    }
 
     private void stopSpeak() {
         continuous = false;
