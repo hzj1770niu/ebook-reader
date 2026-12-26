@@ -291,6 +291,11 @@ public class PdfBookParser implements BookParser {
     @Override
     public Book parse(File file, String forcedEncoding, ImageStore images, File mediaDir)
             throws IOException, ParseException {
+        return parse(file, forcedEncoding, images, mediaDir, -1);
+    }
+
+    public Book parse(File file, String forcedEncoding, ImageStore images, File mediaDir, int resumePage)
+            throws IOException, ParseException {
         PDFBoxResourceLoader.init(AppCtx.get());
         PDDocument doc = null;
         try {
@@ -315,8 +320,21 @@ public class PdfBookParser implements BookParser {
             // 1) 打开只同步读开头几页，整本一次读完是"打开卡很久才出字"的根源。
             //    剩下的页交给后台一页页补读，读到哪页，那一页就有正文。
             int fast = Math.min(pageCount, FAST_PAGES);
+            // 回位页附近也同步读出来：只读开头几页时，回位的那页只有占位句，
+            // 打开便落在“正在读取”的页上，看着就像位置丢了。
+            int rFrom = -1, rTo = -1;
+            if (resumePage >= fast && resumePage < pageCount) {
+                rFrom = Math.max(fast + 1, resumePage);      // 1 起
+                rTo = Math.min(pageCount, resumePage + 2);    // 含回位页后一页
+            }
             List<Line> allLines = collectLinesRange(doc, 1, fast);
             java.util.HashMap<Integer, Float> heights = pageHeightsRange(doc, 1, fast);
+            List<Line> resumeLines = null;
+            java.util.HashMap<Integer, Float> resumeHeights = null;
+            if (rFrom > 0) {
+                resumeLines = collectLinesRange(doc, rFrom, rTo);
+                resumeHeights = pageHeightsRange(doc, rFrom, rTo);
+            }
 
             // 1.5) 开头几页判一次：老排版软件（PageMaker 之类）导出的 PDF，字体没带 Unicode 映射，
             // 中文那部分是对的，英文和数字全变成 ’()、0+9<7 这种符号串。
@@ -337,18 +355,25 @@ public class PdfBookParser implements BookParser {
             book.ocrDir = ocrDir;
 
             int pending = 0;
-            for (int i = 0; i < fast; i++) {
-                String ot = outlineTitle(i, chapterPages, chapterTitles);
-                Chapter c = makePage(doc, i, ot == null ? book.title : ot, ot == null,
-                        pageLinesOf(allLines, i + 1),
-                        heights.get(i + 1) == null ? 0f : heights.get(i + 1),
-                        images, mediaDir, ocrDir, proof, fontBroken);
-                book.pdfPages.put(i + 1, c);
-                book.addChapter(c);
-                if (c.pendingOcr) pending++;
-            }
-            // 剩下的页先挂占位：目录、页码、页数一次给全，正文随读随补
-            for (int i = fast; i < pageCount; i++) {
+            for (int i = 0; i < pageCount; i++) {
+                boolean inFast = i < fast;
+                boolean inResume = rFrom > 0 && (i + 1) >= rFrom && (i + 1) <= rTo;
+                if (inFast || inResume) {
+                    String ot = outlineTitle(i, chapterPages, chapterTitles);
+                    List<Line> lines = inFast
+                            ? pageLinesOf(allLines, i + 1)
+                            : pageLinesOf(resumeLines, i + 1);
+                    Float hh = inFast
+                            ? heights.get(i + 1)
+                            : (resumeHeights == null ? null : resumeHeights.get(i + 1));
+                    Chapter c = makePage(doc, i, ot == null ? book.title : ot, ot == null,
+                            lines, hh == null ? 0f : hh,
+                            images, mediaDir, ocrDir, proof, fontBroken);
+                    book.pdfPages.put(i + 1, c);
+                    book.addChapter(c);
+                    if (c.pendingOcr) pending++;
+                    continue;
+                }
                 String ot = outlineTitle(i, chapterPages, chapterTitles);
                 Chapter c = new Chapter(ot == null ? book.title : ot, ot == null);
                 c.pendingFill = true;

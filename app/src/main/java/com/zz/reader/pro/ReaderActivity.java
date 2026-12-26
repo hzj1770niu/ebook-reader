@@ -469,7 +469,8 @@ public class ReaderActivity extends Activity {
                 }
                 store = new ImageStore(getApplicationContext());
                 dir = store.dirFor(f.getName() + "_" + f.length());
-                result = ParserFactory.parse(f, prefs.encodingFor(sourceUri.toString()), store, dir);
+                result = ParserFactory.parse(f, prefs.encodingFor(sourceUri.toString()), store, dir,
+                        pendingPage);
                 // 记下解包目录，以后要补原版式、补识别都靠它
                 result.mediaDir = dir;
                 result.sourcePath = f.getAbsolutePath();

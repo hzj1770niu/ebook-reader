@@ -9,6 +9,12 @@ public class ParserFactory {
 
     public static Book parse(File file, String forcedEncoding, ImageStore images, File mediaDir)
             throws IOException, ParseException {
+        return parse(file, forcedEncoding, images, mediaDir, -1);
+    }
+
+    /** resumePage：0 起的页号，PDF 打开时顺带把这一页也读出来，回位页才有正文 */
+    public static Book parse(File file, String forcedEncoding, ImageStore images, File mediaDir,
+                             int resumePage) throws IOException, ParseException {
         if (file == null || !file.isFile()) throw new ParseException("找不到这个文件");
         String name = file.getName();
         String ext = extOf(name);
