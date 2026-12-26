@@ -78,7 +78,6 @@ public class MainActivity extends Activity {
         actionBar = findViewById(R.id.actionBar);
         findViewById(R.id.btnCategory).setOnClickListener(v -> pickCategory());
         findViewById(R.id.btnSort).setOnClickListener(v -> pickSort());
-        findViewById(R.id.btnRemote).setOnClickListener(v -> showRemote());
         findViewById(R.id.btnPc).setOnClickListener(v -> showPc());
         findViewById(R.id.btnMultiDelete).setOnClickListener(v -> confirmDeleteSelected());
         findViewById(R.id.btnMultiMove).setOnClickListener(v -> pickMoveTarget());
@@ -218,10 +217,16 @@ public class MainActivity extends Activity {
     }
 
     private void openBook(Uri uri, int startPara) {
+        openBook(uri, startPara, -1);
+    }
+
+    /** startPage 为 0 起的页号：PDF 一类一页一章的书按它回位，回车加插页也不会把位置弄丢 */
+    private void openBook(Uri uri, int startPara, int startPage) {
         Intent i = new Intent(this, ReaderActivity.class);
         i.setData(uri);
         i.putExtra("uri", uri);
         i.putExtra(ReaderActivity.EXTRA_START_PARA, startPara);
+        i.putExtra(ReaderActivity.EXTRA_START_PAGE, startPage);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             startActivity(i);
@@ -284,19 +289,6 @@ public class MainActivity extends Activity {
         addLibNote.setFocusable(true);
         addLibNote.setPadding(0, 0, 0, dp(8));
         box.addView(addLibNote);
-
-        Button clearCache = new Button(this);
-        clearCache.setText("清除缓存");
-        clearCache.setMinHeight(dp(52));
-        clearCache.setOnClickListener(v -> confirmClearCache());
-        box.addView(clearCache);
-
-        TextView clearNote = new TextView(this);
-        clearNote.setTextSize(13);
-        clearNote.setText("清除缓存不影响书库中的书籍。");
-        clearNote.setFocusable(true);
-        clearNote.setPadding(0, 0, 0, dp(8));
-        box.addView(clearNote);
 
         Button clearOcr = new Button(this);
         clearOcr.setText("清除已识别图书");
@@ -630,9 +622,7 @@ public class MainActivity extends Activity {
                 + "颠倒的页先转正，倾斜的行先摆平，两栏三栏按栏拼回。"
                 + "打开书时不立即识别，先快速打开，再于后台逐页补充文字；结果按页保存，再次打开无需重新识别。\n\n"
                 + "Excel 表格\n"
-                + "每个工作表一章，先念表头，再按行念“列名 内容”，一行一段，可逐行移动收听。\n\n"
-                + "网络书库\n"
-                + "支持 SMB 与标准 WebDAV。读回来的文件放在缓存里，设置里可以清除缓存。";
+                + "每个工作表一章，先念表头，再按行念“列名 内容”，一行一段，可逐行移动收听。";
         new AlertDialog.Builder(this)
                 .setTitle("软件简介")
                 .setMessage(text)
@@ -900,7 +890,7 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    // ---------------------------------------------------------------- 网络书库
+    // ---------------------------------------------------------------- 连接电脑
 
     /** 连接电脑：没有记录就直接弹扫码；有记录给列表，可打开、改名、删除、再加一台。 */
     private void showPc() {
@@ -970,143 +960,12 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    private void showRemote() {
-        final List<RemoteStore.Server> servers = new RemoteStore(this).list();
-        if (servers.isEmpty()) {
-            addServer();
-            return;
-        }
-        String[] labels = new String[servers.size()];
-        for (int i = 0; i < servers.size(); i++) labels[i] = servers.get(i).label();
-
-        ListView lv = new ListView(this);
-        lv.setAdapter(new ArrayAdapter<>(this,
-                android.R.layout.simple_list_item_1, labels));
-
-        AlertDialog dlg = new AlertDialog.Builder(this)
-                .setTitle("网络书库（长按可编辑）")
-                .setView(lv)
-                .setNeutralButton("添加", (d, w) -> addServer())
-                .setNegativeButton("删除", (d, w) -> removeServer(servers))
-                .setPositiveButton("关闭", null)
-                .create();
-        lv.setOnItemClickListener((a, v, pos, id) -> {
-            dlg.dismiss();
-            openServer(servers.get(pos));
-        });
-        lv.setOnItemLongClickListener((a, v, pos, id) -> {
-            dlg.dismiss();
-            editServer(servers, pos);
-            return true;
-        });
-        dlg.show();
-    }
-
-    private void editServer(final List<RemoteStore.Server> servers, final int index) {
-        RemoteStore.Server s = servers.get(index);
-        showServerForm(s, index);
-    }
-
-    private void removeServer(final List<RemoteStore.Server> servers) {
-        String[] labels = new String[servers.size()];
-        for (int i = 0; i < servers.size(); i++) labels[i] = servers.get(i).label();
-        new AlertDialog.Builder(this)
-                .setTitle("删除哪个")
-                .setItems(labels, (d, w) -> {
-                    new RemoteStore(this).remove(w);
-                    Toast.makeText(this, "已删除", Toast.LENGTH_SHORT).show();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void openServer(RemoteStore.Server s) {
-        Intent i = new Intent(this, RemoteBrowseActivity.class);
-        i.putExtra("type", s.type);
-        i.putExtra("host", s.host);
-        i.putExtra("user", s.user);
-        i.putExtra("pass", s.pass);
-        startActivity(i);
-    }
-
-    private void addServer() {
-        showServerForm(null, -1);
-    }
-
-    /** 添加与编辑共用一套表单：index 为 -1 时是新增，否则就地改掉原条目 */
-    private void showServerForm(RemoteStore.Server existing, final int index) {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-        int pad = dp(16);
-        box.setPadding(pad, dp(8), pad, dp(4));
-
-        final RadioGroup rg = new RadioGroup(this);
-        RadioButton smb = new RadioButton(this);
-        smb.setId(1001);
-        smb.setText("SMB（Windows 共享、NAS）");
-        RadioButton dav = new RadioButton(this);
-        dav.setId(1002);
-        dav.setText("WebDAV");
-        rg.addView(smb);
-        rg.addView(dav);
-        box.addView(rg);
-
-        final EditText host = new EditText(this);
-        host.setHint("SMB：地址/共享名，如 192.168.1.10/我的共享；WebDAV：https://域名/目录");
-        host.setSingleLine(false);
-        box.addView(host);
-
-        final EditText user = new EditText(this);
-        user.setHint("用户名，可不填；使用微软账户的电脑可填邮箱地址");
-        user.setSingleLine(true);
-        box.addView(user);
-
-        final EditText pass = new EditText(this);
-        pass.setHint("密码，可留空");
-        pass.setSingleLine(true);
-        pass.setInputType(android.text.InputType.TYPE_CLASS_TEXT
-                | android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        box.addView(pass);
-
-        TextView tip = new TextView(this);
-        tip.setTextSize(13);
-        tip.setText("SMB 需写成 地址/共享名，例如 192.168.1.10/我的共享，共享名就是电脑上右键共享文件夹时看到的名称。用户名与密码可留空，按匿名访问。WebDAV 需填写到目录。");
-        tip.setFocusable(true);
-        box.addView(tip);
-
-        if (existing != null) {
-            rg.check(existing.type == 1 ? 1002 : 1001);
-            host.setText(existing.host);
-            user.setText(existing.user);
-            pass.setText(existing.pass);
-        } else {
-            rg.check(1001);
-        }
-
-        new AlertDialog.Builder(this)
-                .setTitle(existing == null ? "添加服务器" : "编辑服务器")
-                .setView(box)
-                .setPositiveButton("保存", (d, w) -> {
-                    String h = host.getText().toString().trim();
-                    if (h.isEmpty()) {
-                        Toast.makeText(this, "地址不能为空", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    RemoteStore.Server s = new RemoteStore.Server();
-                    s.type = rg.getCheckedRadioButtonId() == 1002 ? 1 : 0;
-                    s.host = h;
-                    s.user = user.getText().toString().trim();
-                    s.pass = pass.getText().toString();
-                    RemoteStore rs = new RemoteStore(this);
-                    if (index >= 0) {
-                        rs.update(index, s);
-                    } else {
-                        rs.add(s);
-                    }
-                    openServer(s);
-                })
-                .setNegativeButton("取消", null)
-                .show();
+    /** 体积读数：1024 进制，保留一位小数，读屏念出来不啰嗦 */
+    private static String humanSize(long bytes) {
+        if (bytes < 1024) return bytes + " 字节";
+        if (bytes < 1024L * 1024) return (bytes / 1024) + " KB";
+        if (bytes < 1024L * 1024 * 1024) return String.format("%.1f MB", bytes / 1048576f);
+        return String.format("%.2f GB", bytes / 1073741824f);
     }
 
     private void confirmClearOcr() {
@@ -1122,25 +981,12 @@ public class MainActivity extends Activity {
         }
         new AlertDialog.Builder(this)
                 .setTitle("清除已识别图书")
-                .setMessage("当前有 " + pages + " 页识别结果，占用 " + CacheStore.human(size)
+                .setMessage("当前有 " + pages + " 页识别结果，占用 " + humanSize(size)
                         + "。清除后这些书需重新识别；书籍、封面、阅读进度与书签不受影响。")
                 .setPositiveButton("清除", (d, w) -> {
                     int n = ImageStore.clearOcr(this);
                     Toast.makeText(this, "已清除 " + n + " 页识别结果，相关书籍下次打开时将重新识别",
                             Toast.LENGTH_LONG).show();
-                })
-                .setNegativeButton("取消", null)
-                .show();
-    }
-
-    private void confirmClearCache() {
-        final long size = CacheStore.size(this);
-        new AlertDialog.Builder(this)
-                .setTitle("清除缓存")
-                .setMessage("现在缓存占 " + CacheStore.human(size) + "。清掉以后网络书库里的书下次打开要重新下载，书库里记录的不会丢。")
-                .setPositiveButton("清除", (d, w) -> {
-                    long freed = CacheStore.clear(this);
-                    Toast.makeText(this, "已清除 " + CacheStore.human(freed), Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -1446,7 +1292,7 @@ public class MainActivity extends Activity {
                 if (selecting) {
                     toggleSelect(it.uri);
                 } else {
-                    openBook(Uri.parse(it.uri), it.para);
+                    openBook(Uri.parse(it.uri), it.para, it.page);
                 }
             });
             row.setOnLongClickListener(v -> {

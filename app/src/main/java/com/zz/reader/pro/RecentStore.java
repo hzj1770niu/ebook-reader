@@ -16,6 +16,7 @@ public class RecentStore {
         public String cover = "";
         public int para = 0;
         public int percent = 0;
+        public int page = -1;
         public long time = 0;
     }
 
@@ -49,12 +50,18 @@ public class RecentStore {
             it.para = parseInt(f, 4);
             it.percent = parseInt(f, 5);
             it.time = parseLong(f, 6);
+            it.page = parseInt(f, 7);
             out.add(it);
         }
         return out;
     }
 
     public void touch(String uri, String title, String format, String cover, int para, int percent) {
+        touch(uri, title, format, cover, para, percent, -1);
+    }
+
+    public void touch(String uri, String title, String format, String cover,
+                      int para, int percent, int page) {
         List<Item> items = list();
         Item target = null;
         for (Item it : items) {
@@ -74,6 +81,7 @@ public class RecentStore {
         if (cover != null && !cover.isEmpty()) target.cover = safe(cover);
         target.para = para;
         target.percent = percent;
+        if (page >= 0) target.page = page;
         target.time = System.currentTimeMillis();
         items.add(0, target);
         save(items);
@@ -102,7 +110,8 @@ public class RecentStore {
                     .append(safe(it.cover)).append('\t')
                     .append(it.para).append('\t')
                     .append(it.percent).append('\t')
-                    .append(it.time);
+                    .append(it.time).append('\t')
+                    .append(it.page);
         }
         sp.edit().putString("items", sb.toString()).apply();
     }

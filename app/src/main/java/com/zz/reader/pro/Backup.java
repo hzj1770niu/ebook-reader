@@ -27,7 +27,7 @@ public class Backup {
     public static final int REQ_IMPORT = 9102;
 
     /** 参与备份的配置文件，与各存储类中的名字一致 */
-    static final String[] FILES = {"reader_prefs_pro", "categories_pro", "remote_pro"};
+    static final String[] FILES = {"reader_prefs_pro", "categories_pro"};
     private static final String APP_TAG = "ebook-reader";
 
     public static void askExport(Activity act) {

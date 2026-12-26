@@ -46,6 +46,7 @@ import java.util.List;
 public class ReaderActivity extends Activity {
 
     public static final String EXTRA_START_PARA = "start_para";
+    public static final String EXTRA_START_PAGE = "start_page";
 
     private View readerRoot;
     private TextView tvHeader;
@@ -81,6 +82,8 @@ public class ReaderActivity extends Activity {
     private LayoutEngine engine;
     private int pageIndex = 0;
     private int pendingPara = 0;
+    /** 上次读到的页号（0 起，-1 表示没有记录）。PDF 一页一章，页号不随识别与补读变化 */
+    private int pendingPage = -1;
     private ImageStore imageStore;
 
     private Uri sourceUri;
@@ -237,6 +240,7 @@ public class ReaderActivity extends Activity {
         if (pendingPara == 0 && getIntent().getParcelableExtra("uri") != null) {
             pendingPara = getIntent().getIntExtra(EXTRA_START_PARA, 0);
         }
+        pendingPage = getIntent().getIntExtra(EXTRA_START_PAGE, -1);
 
         splash.setOnClickListener(v -> hideSplash());
         bindTools();
@@ -998,6 +1002,13 @@ public class ReaderActivity extends Activity {
         final Typeface tf = typeface();
 
         final int keepPara = restore ? currentPara() : pendingPara;
+        // 回位页可能在很后面：前缀排版至少要盖到它，否则首屏会先停在开头
+        int coverPara = keepPara;
+        if (!restore && pendingPage >= 0 && pageChapterMap() && pendingPage < book.chapters.size()) {
+            int fp = firstParaOfChapter(pendingPage);
+            if (fp > coverPara) coverPara = fp;
+        }
+        final int cover = coverPara;
         final int w = contentW;
         final int h = contentH;
         final int size = textPx;
@@ -1007,7 +1018,7 @@ public class ReaderActivity extends Activity {
         new Thread(() -> {
             final LayoutEngine e = new LayoutEngine(book, style, w, h, size, density, tf);
             // 打开书先只排开头几页，界面立刻有字可读；整本剩下的交给后台接着排
-            e.computePrefix(FAST_PAGES, keepPara);
+            e.computePrefix(FAST_PAGES, cover);
             ui.post(() -> applyFirstLayout(e, keepPara, buildStartAt));
             if (!e.fullyCut()) {
                 e.computeRest();
@@ -1038,6 +1049,13 @@ public class ReaderActivity extends Activity {
         boolean anchored = navDuringBuild || OCR_ACTIVE || fillAnchor;
         fillAnchor = false;
         int targetPara = keepPara;
+        if (pendingPage >= 0 && pendingPage < book.chapters.size() && pageChapterMap()) {
+            // 一页一章的书（PDF、图片合成）用页号回位：页号在识别与补读前后都不变，
+            // 而段落号会随补读不断改写，拿它回位就会越开越偏。
+            int fp = firstParaOfChapter(pendingPage);
+            if (fp >= 0) targetPara = fp;
+        }
+        pendingPage = -1;
         if (navAnchorChapter >= 0 && anchored) {
             // 识别期或重建期间用户翻过页：按“章”回位（PDF 章号等于页号，不随识别变化），
             // 不能拿段落号回位——未识别页只有一行占位，段落号含义完全变了，会把位置拽走。
@@ -2108,9 +2126,24 @@ public class ReaderActivity extends Activity {
         lastTouchSave = now;
         if (book == null || engine == null) return;
         int percent = engine.percentOfPage(pageIndex);
+        int page = -1;
+        if (pageChapterMap()) {
+            // PDF 一章即原书一页。存“章号”而不是排版页号：未补读时占位段会几页并成一屏，
+            // 排版页号与书页对不上，存下去下次就对不准；章号在补读前后都不变。
+            int ci = chapterIndexOfPage(pageIndex);
+            if (ci >= 0) page = ci;
+            int total = book.chapters.size();
+            if (total > 1) percent = Math.round(100f * (page + 1) / total);
+        }
         if (!new Prefs(this).addToLibrary()) return;
         recent.touch(sourceUri.toString(), book.title, book.format, book.coverPath,
-                currentPara(), percent);
+                currentPara(), percent, page);
+    }
+
+    /** 一页一章的书：PDF 与图片合成的书，章号即页号，回位用页号最稳 */
+    private boolean pageChapterMap() {
+        return book != null && "PDF".equals(book.format)
+                && !book.chapters.isEmpty();
     }
 
     private void showSplash() {
