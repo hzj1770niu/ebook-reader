@@ -21,7 +21,7 @@ public class TxtParser implements BookParser {
         if (file.length() > MAX_SIZE) throw new ParseException("文件太大，暂不支持超过 80MB 的单个文本");
         byte[] data;
         try (FileInputStream in = new FileInputStream(file)) {
-            data = EncodingDetector.readAll(in);
+            data = EncodingDetector.readAll(in, file.length());
         }
         Book book = parseBytes(data, file.getName(), forcedEncoding);
         if (images != null && mediaDir != null) {

@@ -566,6 +566,74 @@ public class ReaderActivity extends Activity {
         ocrRefreshPending = false;
     }
 
+    private boolean fillStarted = false;
+    /** 补读完重排时按章回位：段落数量变了，段落号不能再当位置用 */
+    private boolean fillAnchor = false;
+
+    /** 打开只看开头几页，剩下的页后台补读：读到哪页，那页就是真正文，打开不再干等 */
+    private void startFillWorker() {
+        if (book == null || book.pdfFillFrom <= 0 || fillStarted) return;
+        fillStarted = true;
+        final Book b = book;
+        final ImageStore st = imageStore;
+        final boolean proof;
+        {
+            boolean p0 = false;
+            try {
+                p0 = new Prefs(this).proofOcr();
+            } catch (Throwable ignore) {
+            }
+            proof = p0;
+        }
+        Thread t = new Thread(() -> {
+            try {
+                com.zz.reader.pro.core.PdfBookParser.fillRemaining(b, st, b.mediaDir, proof, null);
+            } catch (Throwable ignore) {
+                b.pdfFillFrom = 0;
+            }
+            ui.post(() -> {
+                if (isFinishing() || book != b) return;
+                ensureOcrAfterFill(0);
+                relayoutAfterFill(0);
+                if (pendingTextExport) {
+                    pendingTextExport = false;
+                    ui.postDelayed(this::doExportWholeText, 800);
+                }
+            });
+        }, "pdf-fill");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 补出来的页里有扫描页时，识别线程可能已经收工了，这里等它退干净再接着开 */
+    private void ensureOcrAfterFill(int tries) {
+        if (book == null || !book.needsOcr || tries > 30) return;
+        if (ocrStarted) {
+            ui.postDelayed(() -> ensureOcrAfterFill(tries + 1), 800);
+            return;
+        }
+        startOcrWorker();
+    }
+
+    /** 补读完重排一次：前面的段落一个没动，段落号照旧，阅读位置不会跳 */
+    private void relayoutAfterFill(int tries) {
+        if (isFinishing() || book == null) return;
+        if (speaking) {
+            // 朗读中重排会打断朗读，等这一轮读完再排
+            if (tries > 300) return;
+            ui.postDelayed(() -> relayoutAfterFill(tries + 1), 1000);
+            return;
+        }
+        pendingPara = currentPara();
+        // 补读把后文段落数量改了，段落号靠不住；按"章"回位，PDF 一章就是一页
+        int ci = chapterIndexOfCurrentPage();
+        if (ci >= 0) {
+            navAnchorChapter = ci;
+            fillAnchor = true;
+        }
+        buildLayout(true);
+    }
+
     private void startOcrWorker() {
         if (book == null || !book.needsOcr || book.pdfPath == null) return;
         if (ocrStarted) return;
@@ -970,8 +1038,10 @@ public class ReaderActivity extends Activity {
             return;
         }
         boolean navDuringBuild = userNavAt > buildStartAt;
+        boolean anchored = navDuringBuild || OCR_ACTIVE || fillAnchor;
+        fillAnchor = false;
         int targetPara = keepPara;
-        if (navAnchorChapter >= 0 && (navDuringBuild || OCR_ACTIVE)) {
+        if (navAnchorChapter >= 0 && anchored) {
             // 识别期或重建期间用户翻过页：按“章”回位（PDF 章号等于页号，不随识别变化），
             // 不能拿段落号回位——未识别页只有一行占位，段落号含义完全变了，会把位置拽走。
             int fp = firstParaOfChapter(navAnchorChapter);
@@ -994,6 +1064,7 @@ public class ReaderActivity extends Activity {
         }
         hideSplash();
         startOcrWorker();
+        startFillWorker();
         loadSelection();
         if (selStartPara >= 0 && !selAnnounced) {
             selAnnounced = true;
@@ -2393,8 +2464,16 @@ public class ReaderActivity extends Activity {
     }
 
     /** 非 PDF 的书直接把已解析的章节写成纯文本 EPUB，不重新识别 */
+    /** 后文还在补读时不能导出：占位句会被写进成品 */
+    private boolean exportBlockedByFill() {
+        if (book == null || book.pdfFillFrom <= 0) return false;
+        announce("正在后台读取剩余页面，读完后就能导出");
+        return true;
+    }
+
     private void exportTextEpub() {
         if (book == null) return;
+        if (exportBlockedByFill()) return;
         final Book bk = book;
         final String title = bk.title == null ? "" : bk.title.trim();
         try {
@@ -2414,6 +2493,10 @@ public class ReaderActivity extends Activity {
     private void startEpubExport(android.net.Uri uri) {
         final Book bk = book;
         if (bk == null || bk.pdfPath == null) return;
+        if (bk.pdfFillFrom > 0) {
+            announce("正在后台读取剩余页面，读完后就能导出");
+            return;
+        }
         final String title = bk.title == null ? "" : bk.title.trim();
         final java.io.File pdf = new java.io.File(bk.pdfPath);
         final boolean fast = pendingEpubFast;
@@ -2558,6 +2641,12 @@ public class ReaderActivity extends Activity {
     private void exportWholeText() {
         if (book == null) return;
         final int pending = pendingPageCount();
+        if (book != null && book.pdfFillFrom > 0) {
+            // 还有页在后台读，这时导出会把占位句写进文件
+            pendingTextExport = true;
+            showNote("正在后台读取剩余页面，读完后自动导出");
+            return;
+        }
         if (pending > 0) {
             pendingTextExport = true;
             // 之前那轮识别可能已停止或异常结束，此时只置标志会永远等不到导出，
@@ -2662,6 +2751,10 @@ public class ReaderActivity extends Activity {
                 final android.net.Uri u = data.getData();
                 final Book bk = book;
                 if (bk == null) return;
+                if (book.pdfFillFrom > 0) {
+                    announce("正在后台读取剩余页面，读完后就能导出");
+                    return;
+                }
                 final String t = bk.title == null ? "" : bk.title.trim();
                 final String a = bk.author == null ? "" : bk.author.trim();
                 new Thread(() -> {

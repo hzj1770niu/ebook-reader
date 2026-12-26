@@ -19,6 +19,11 @@ public class Book {
     public int pdfPageCount;
     public boolean needsOcr = false;
     public final java.util.Map<Integer, Chapter> pdfPages = new java.util.HashMap<>();
+    /** PDF 的目录书签：page(0 起) 与标题，后台补读后面的页时还要用 */
+    public final java.util.List<int[]> pdfOutlinePages = new java.util.ArrayList<>();
+    public final java.util.List<String> pdfOutlineTitles = new java.util.ArrayList<>();
+    /** 大于 0 表示从这一页起还没读：打开只看开头几页，剩下的后台一页页补 */
+    public int pdfFillFrom = 0;
     public final List<Chapter> chapters = new ArrayList<>();
 
     /** 拉平后的内容块（文本/插图），用于分屏、渲染与朗读 */

@@ -11,6 +11,8 @@ public class Chapter {
     public final List<Item> items = new ArrayList<>();
     /** 这一章（PDF 的一页）还在等本地识别结果，识别完就地替换 */
     public boolean pendingOcr = false;
+    /** 这一章（PDF 的一页）的文字层还没读出来，后台读完就地替换 */
+    public boolean pendingFill = false;
 
     public Chapter() {
     }

@@ -44,6 +44,12 @@ public class PdfBookParser implements BookParser {
     private static final String PAGE_IMAGE_MARK = "[[PAGE_IMAGE]]";
     /** 认过、确实没字的页：留个标记，免得每次打开都被当成待认再跑一遍 */
     public static final String EMPTY_PAGE_MARK = "[[EMPTY_PAGE]]";
+    /** 打开时同步读出来的页数：先让界面立刻有字，剩下的后台继续读 */
+    public static final int FAST_PAGES = 12;
+    /** 后台补读一次的页数 */
+    private static final int FILL_BATCH = 16;
+    /** 还没轮到读取的页占位句 */
+    private static final String FILL_PLACEHOLDER = "（该页正在读取，稍后自动显示）";
 
     interface Progress {
         void onProgress(String message);
@@ -306,11 +312,13 @@ public class PdfBookParser implements BookParser {
             book.pdfPageCount = pageCount;
             book.mediaDir = mediaDir;
 
-            // 1) 逐字收集坐标，再自己聚成行、剔掉页眉页脚
-            List<Line> allLines = collectLines(doc, pageCount);
-            java.util.HashMap<Integer, Float> heights = pageHeights(doc, pageCount);
+            // 1) 打开只同步读开头几页，整本一次读完是"打开卡很久才出字"的根源。
+            //    剩下的页交给后台一页页补读，读到哪页，那一页就有正文。
+            int fast = Math.min(pageCount, FAST_PAGES);
+            List<Line> allLines = collectLinesRange(doc, 1, fast);
+            java.util.HashMap<Integer, Float> heights = pageHeightsRange(doc, 1, fast);
 
-            // 1.5) 全书判一次：老排版软件（PageMaker 之类）导出的 PDF，字体没带 Unicode 映射，
+            // 1.5) 开头几页判一次：老排版软件（PageMaker 之类）导出的 PDF，字体没带 Unicode 映射，
             // 中文那部分是对的，英文和数字全变成 ’()、0+9<7 这种符号串。
             // 这种书不能信文字层，整本按扫描件走识别，否则读出来是一串乱符号。
             boolean fontBroken = fontEncodingBroken(allLines);
@@ -319,6 +327,8 @@ public class PdfBookParser implements BookParser {
             List<int[]> chapterPages = new ArrayList<>();
             List<String> chapterTitles = new ArrayList<>();
             readOutline(doc, chapterPages, chapterTitles);
+            book.pdfOutlinePages.addAll(chapterPages);
+            book.pdfOutlineTitles.addAll(chapterTitles);
 
             // 3) 逐页定内容：能直接用文字层的先用，其余先放占位，识别交给打开之后做
             File ocrDir = new File(mediaDir, "ocr");
@@ -327,66 +337,26 @@ public class PdfBookParser implements BookParser {
             book.ocrDir = ocrDir;
 
             int pending = 0;
-            for (int i = 0; i < pageCount; i++) {
-                List<Line> pageLines = new ArrayList<>();
-                for (Line l : allLines) if (l.page == i + 1) pageLines.add(l);
-                String raw = joinRaw(pageLines);
-                File cache = new File(ocrDir, "p" + (i + 1) + ".txt");
-                boolean cached = cache.isFile() && cache.length() > 0;
-
-                String title = book.title;
-                boolean auto = true;
-                for (int k = 0; k < chapterPages.size(); k++) {
-                    if (chapterPages.get(k)[0] == i) {
-                        title = chapterTitles.get(k);
-                        auto = false;
-                        break;
-                    }
-                }
-
-                Chapter c = new Chapter(title, auto);
-                PDPage pg = null;
-                try {
-                    pg = doc.getPage(i);
-                } catch (Throwable ignore) {
-                }
-                final PDPage pageObj = pg;
-                boolean fullPageImage = addPageImages(pageObj, c, i + 1, images, mediaDir);
-                if (cached) {
-                    String t = readFile(cache);
-                    if (PAGE_IMAGE_MARK.equals(t.trim())) {
-                        // 这一页是整页图片：把上次画好的整页图挂回来，图没了就重画
-                        String img = images == null ? null : images.find(mediaDir, "pdfpage:p" + (i + 1));
-                        if (img != null) {
-                            c.addImage(img, "第 " + (i + 1) + " 页整页图片");
-                            c.pendingOcr = false;
-                        } else {
-                            c.pendingOcr = true;
-                            pending++;
-                        }
-                    } else if (EMPTY_PAGE_MARK.equals(t.trim())) {
-                        // 这页上次认完是空的，这次直接算已完成，不重跑
-                        c.pendingOcr = false;
-                    } else if (!t.trim().isEmpty()) {
-                        c.addText(t);
-                        c.pendingOcr = false;
-                    }
-                } else if (fontBroken || pageLines.isEmpty() || looksBroken(raw, fullPageImage)) {
-                    c.addText("（该页正在排队识别，完成后自动显示）");
-                    c.pendingOcr = true;
-                    pending++;
-                } else {
-                    Float ph = heights.get(i + 1);
-                    c.addText(orderPage(pageLines, ph == null ? 0f : ph));
-                    // 开了文字层校对：先给文字层原样，识别完再替换
-                    if (proof) {
-                        c.pendingOcr = true;
-                        pending++;
-                    }
-                }
+            for (int i = 0; i < fast; i++) {
+                String ot = outlineTitle(i, chapterPages, chapterTitles);
+                Chapter c = makePage(doc, i, ot == null ? book.title : ot, ot == null,
+                        pageLinesOf(allLines, i + 1),
+                        heights.get(i + 1) == null ? 0f : heights.get(i + 1),
+                        images, mediaDir, ocrDir, proof, fontBroken);
+                book.pdfPages.put(i + 1, c);
+                book.addChapter(c);
+                if (c.pendingOcr) pending++;
+            }
+            // 剩下的页先挂占位：目录、页码、页数一次给全，正文随读随补
+            for (int i = fast; i < pageCount; i++) {
+                String ot = outlineTitle(i, chapterPages, chapterTitles);
+                Chapter c = new Chapter(ot == null ? book.title : ot, ot == null);
+                c.pendingFill = true;
+                c.addText(FILL_PLACEHOLDER);
                 book.pdfPages.put(i + 1, c);
                 book.addChapter(c);
             }
+            book.pdfFillFrom = fast < pageCount ? fast + 1 : 0;
             book.needsOcr = pending > 0;
 
             // 4) 封面
@@ -487,10 +457,18 @@ public class PdfBookParser implements BookParser {
 
     /** 收集全本的行。中途遇到坏页就从下一页接着扫，不让一处异常把后面所有页吞掉 */
     private static List<Line> collectLines(PDDocument doc, int pageCount) {
+        return collectLinesRange(doc, 1, pageCount);
+    }
+
+    /** 只读 from..to 这几页的逐字坐标；打开时先读开头，后台补读后面的页都用它 */
+    private static List<Line> collectLinesRange(PDDocument doc, int fromPage, int toPage) {
         List<Line> all = new ArrayList<>();
-        int from = 1;
+        if (fromPage < 1) fromPage = 1;
+        if (toPage < fromPage) return all;
+        int from = fromPage;
         int guard = 0;
-        while (from <= pageCount && guard++ <= pageCount + 2) {
+        int span = toPage - fromPage + 1;
+        while (from <= toPage && guard++ <= span + 2) {
             GlyphStripper gs;
             try {
                 gs = new GlyphStripper(doc);
@@ -498,7 +476,7 @@ public class PdfBookParser implements BookParser {
                 break;
             }
             gs.setStartPage(from);
-            gs.setEndPage(pageCount);
+            gs.setEndPage(toPage);
             try {
                 gs.getText(doc);
             } catch (Throwable ignore) {
@@ -511,19 +489,24 @@ public class PdfBookParser implements BookParser {
                 all.add(l);
                 if (l.page > maxPg) maxPg = l.page;
             }
-            if (maxPg >= pageCount) break;
+            if (maxPg >= toPage) break;
             from = Math.max(from + 1, maxPg + 1);
         }
         try {
-            dropHeadersAndFooters(all, pageHeights(doc, pageCount), pageCount);
+            dropHeadersAndFooters(all, pageHeightsRange(doc, fromPage, toPage), span);
         } catch (Throwable ignore) {
         }
         return all;
     }
 
     private static java.util.HashMap<Integer, Float> pageHeights(PDDocument doc, int pageCount) {
+        return pageHeightsRange(doc, 1, pageCount);
+    }
+
+    private static java.util.HashMap<Integer, Float> pageHeightsRange(PDDocument doc, int fromPage, int toPage) {
         java.util.HashMap<Integer, Float> m = new java.util.HashMap<>();
-        for (int i = 0; i < pageCount; i++) {
+        int last = Math.min(doc.getNumberOfPages(), toPage);
+        for (int i = Math.max(1, fromPage) - 1; i < last; i++) {
             try {
                 PDPage p = doc.getPage(i);
                 // 坐标是按裁切框算的，页高也跟着用裁切框，页眉判断才准
@@ -876,6 +859,140 @@ public class PdfBookParser implements BookParser {
             }
         } catch (Throwable ignore) {
         }
+    }
+
+    // ---------------- 逐页成章 / 后台补读 ----------------
+
+    /** 后台补读的进度回调：每读完一批页调一次，参数是已读到的页号 */
+    public interface FillProgress {
+        void onBatch(int doneThroughPage);
+    }
+
+    /**
+     * 打开时只读了开头 FAST_PAGES 页，这里把剩下的页一页页读完、就地替换占位。
+     * 重新打开文档读，是因为打开流程结束就该把文档关掉，不能为了一本书长占一份文件句柄。
+     */
+    public static void fillRemaining(Book book, ImageStore images, File mediaDir, boolean proof, FillProgress cb) {
+        if (book == null || book.pdfPath == null || book.pdfFillFrom <= 0) return;
+        File pdf = new File(book.pdfPath);
+        if (!pdf.isFile()) {
+            book.pdfFillFrom = 0;
+            return;
+        }
+        PDDocument doc = null;
+        try {
+            doc = PDDocument.load(pdf);
+            int total = Math.min(book.pdfPageCount, doc.getNumberOfPages());
+            File ocrDir = book.ocrDir;
+            if (ocrDir == null) {
+                ocrDir = new File(mediaDir, "ocr");
+                if (!ocrDir.exists()) ocrDir.mkdirs();
+                book.ocrDir = ocrDir;
+            }
+            int from = Math.max(1, book.pdfFillFrom);
+            while (from <= total) {
+                int to = Math.min(total, from + FILL_BATCH - 1);
+                List<Line> lines = collectLinesRange(doc, from, to);
+                java.util.HashMap<Integer, Float> hs = pageHeightsRange(doc, from, to);
+                int addPending = 0;
+                for (int i = from - 1; i < to; i++) {
+                    String ot = outlineTitle(i, book.pdfOutlinePages, book.pdfOutlineTitles);
+                    Chapter nc = makePage(doc, i, ot == null ? book.title : ot, ot == null,
+                            pageLinesOf(lines, i + 1),
+                            hs.get(i + 1) == null ? 0f : hs.get(i + 1),
+                            images, mediaDir, ocrDir, proof, false);
+                    Chapter old = book.pdfPages.get(i + 1);
+                    if (old != null && old.pendingOcr && !old.pendingFill) {
+                        // 这一页已经被「重认」接管，交给识别去写，补读不许覆盖
+                        continue;
+                    }
+                    if (old == null) {
+                        book.pdfPages.put(i + 1, nc);
+                        book.addChapter(nc);
+                        if (nc.pendingOcr) addPending++;
+                    } else {
+                        old.items.clear();
+                        old.items.addAll(nc.items);
+                        old.pendingOcr = nc.pendingOcr;
+                        old.pendingFill = false;
+                        if (nc.pendingOcr) addPending++;
+                    }
+                }
+                if (addPending > 0) book.needsOcr = true;
+                book.invalidateBlocks();
+                book.pdfFillFrom = to + 1;
+                if (cb != null) cb.onBatch(to);
+                from = to + 1;
+            }
+            book.pdfFillFrom = 0;
+        } catch (Throwable e) {
+            book.pdfFillFrom = 0;
+        } finally {
+            if (doc != null) try { doc.close(); } catch (IOException ignore) {}
+        }
+    }
+
+    /** 造一页：文字层够用就直接用，不够就放识别占位，识别由阅读界面打开之后做 */
+    private static Chapter makePage(PDDocument doc, int i, String title, boolean auto,
+                                    List<Line> pageLines, float pageH,
+                                    ImageStore images, File mediaDir, File ocrDir,
+                                    boolean proof, boolean fontBroken) {
+        Chapter c = new Chapter(title, auto);
+        String raw = joinRaw(pageLines);
+        File cache = new File(ocrDir, "p" + (i + 1) + ".txt");
+        boolean cached = cache.isFile() && cache.length() > 0;
+
+        PDPage pg = null;
+        try {
+            pg = doc.getPage(i);
+        } catch (Throwable ignore) {
+        }
+        boolean fullPageImage = addPageImages(pg, c, i + 1, images, mediaDir);
+        if (cached) {
+            String t = readFile(cache);
+            if (PAGE_IMAGE_MARK.equals(t.trim())) {
+                // 这一页是整页图片：把上次画好的整页图挂回来，图没了就重画
+                String img = images == null ? null : images.find(mediaDir, "pdfpage:p" + (i + 1));
+                if (img != null) {
+                    c.addImage(img, "第 " + (i + 1) + " 页整页图片");
+                    c.pendingOcr = false;
+                } else {
+                    c.pendingOcr = true;
+                }
+            } else if (EMPTY_PAGE_MARK.equals(t.trim())) {
+                // 这页上次认完是空的，这次直接算已完成，不重跑
+                c.pendingOcr = false;
+            } else if (!t.trim().isEmpty()) {
+                c.addText(t);
+                c.pendingOcr = false;
+            }
+        } else if (fontBroken || pageLines.isEmpty() || looksBroken(raw, fullPageImage)) {
+            c.addText("（该页正在排队识别，完成后自动显示）");
+            c.pendingOcr = true;
+        } else {
+            c.addText(orderPage(pageLines, pageH));
+            // 开了文字层校对：先给文字层原样，识别完再替换
+            if (proof) c.pendingOcr = true;
+        }
+        return c;
+    }
+
+    /** 这一页把全部行里属于它的挑出来 */
+    private static List<Line> pageLinesOf(List<Line> all, int page) {
+        List<Line> out = new ArrayList<>();
+        for (int k = 0; k < all.size(); k++) {
+            Line l = all.get(k);
+            if (l.page == page) out.add(l);
+        }
+        return out;
+    }
+
+    /** 目录书签给的标题：没有就返回 null，由调用方用书名兜底 */
+    private static String outlineTitle(int i, List<int[]> pages, List<String> titles) {
+        for (int k = 0; k < pages.size(); k++) {
+            if (pages.get(k)[0] == i) return titles.get(k);
+        }
+        return null;
     }
 
     private static void report(String msg) {
