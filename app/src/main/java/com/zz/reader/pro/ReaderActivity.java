@@ -1006,14 +1006,9 @@ public class ReaderActivity extends Activity {
         final Typeface tf = typeface();
 
         final int keepPara = restore ? currentPara() : pendingPara;
-        // 回位页可能在很后面：前缀排版至少要盖到它，否则首屏会先停在开头
-        int coverPara = keepPara;
-        int anchor = restore ? -1 : anchorChapter();
-        if (anchor >= 0) {
-            int fp = firstParaOfChapter(anchor);
-            if (fp > coverPara) coverPara = fp;
-        }
-        final int cover = coverPara;
+        // 前缀排版必须盖到回位点：否则回位页不在首批排版的页里，就会被压成开头那几页。
+        // 段落号会变的书（PDF 补读、扫描页识别）用章号，其余格式用段落号。
+        final int cover = coverAnchor(restore ? currentPara() : pendingPara, restore);
         final int w = contentW;
         final int h = contentH;
         final int size = textPx;
@@ -1428,7 +1423,7 @@ public class ReaderActivity extends Activity {
         if (style.showHeader) {
             tvHeader.setText(book.title + (chapter.isEmpty() ? "" : "  ·  " + chapter));
         }
-        int percent = engine.percentOfPage(pageIndex);
+        int percent = progressPercent();
         int minutes = engine.minutesLeft(pageIndex, percent);
         if (style.showFooter) {
             String left = minutes > 0 ? "还剩约 " + minutes + " 分钟" : "快读完了";
@@ -1611,7 +1606,7 @@ public class ReaderActivity extends Activity {
         if (style.showHeader) {
             tvHeader.setText(book.title + (chapter.isEmpty() ? "" : "  ·  " + chapter));
         }
-        int percent = engine.percentOfPage(pageIndex);
+        int percent = progressPercent();
         int minutes = engine.minutesLeft(pageIndex, percent);
         if (style.showFooter) {
             String left = minutes > 0 ? "还剩约 " + minutes + " 分钟" : "快读完了";
@@ -2133,7 +2128,7 @@ public class ReaderActivity extends Activity {
         if (!force && now - lastTouchSave < 400) return;
         lastTouchSave = now;
         if (book == null || engine == null) return;
-        int percent = engine.percentOfPage(pageIndex);
+        int percent = progressPercent();
         int page = -1;
         if (pageChapterMap()) {
             // PDF 一章即原书一页。存“章号”而不是排版页号：未补读时占位段会几页并成一屏，
@@ -2149,6 +2144,21 @@ public class ReaderActivity extends Activity {
     }
 
     /**
+     * 首批排版要盖到的段落：让回位点落在首批排出来的页里。
+     * 段落号会变的书（PDF、图片合成、扫描页识别）用章号定位；其余格式段落号本身就稳。
+     */
+    private int coverAnchor(int keepPara, boolean restore) {
+        int anchor = restore ? -1 : anchorChapter();
+        if (anchor >= 0) {
+            int fp = firstParaOfChapter(anchor);
+            if (fp >= 0) return fp;
+        }
+        int last = book == null ? 0 : Math.max(0, book.blocks().size() - 1);
+        if (keepPara <= 0) return 0;
+        return Math.min(keepPara, last);
+    }
+
+    /**
      * 回位用的章号：优先用记录的页号，旧记录没有页号时按已读百分比折算。
      * 返回 -1 表示没有可用的回位锚，按段落号照常回位。
      */
@@ -2160,6 +2170,19 @@ public class ReaderActivity extends Activity {
             return Math.max(0, Math.min(ci, book.chapters.size() - 1));
         }
         return -1;
+    }
+
+    /**
+     * 进度百分比：PDF 一类按原书页数算，未补读时字数只是中间态，按字数算会虚低；
+     * 其余格式字数稳定，照旧按字数算。
+     */
+    private int progressPercent() {
+        if (pageChapterMap()) {
+            int ci = chapterIndexOfPage(pageIndex);
+            int total = book.chapters.size();
+            if (ci >= 0 && total > 1) return Math.round(100f * (ci + 1) / total);
+        }
+        return engine.percentOfPage(pageIndex);
     }
 
     /** 一页一章的书：PDF 与图片合成的书，章号即页号，回位用页号最稳 */
