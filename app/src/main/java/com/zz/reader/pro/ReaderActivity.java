@@ -1059,8 +1059,12 @@ public class ReaderActivity extends Activity {
         if (book != null && book.pdfPath != null && !countsAnnounced) {
             countsAnnounced = true;
             int totalPages = book.pdfPageCount;
-            int donePages = Math.max(0, totalPages - pendingPageCount());
-            announce("共 " + totalPages + " 页，已识别 " + donePages + " 页");
+            if (book.pdfFillFrom > 0) {
+                announce("共 " + totalPages + " 页，开头已可阅读，其余正在后台读取");
+            } else {
+                int donePages = Math.max(0, totalPages - pendingPageCount());
+                announce("共 " + totalPages + " 页，已识别 " + donePages + " 页");
+            }
         }
         hideSplash();
         startOcrWorker();

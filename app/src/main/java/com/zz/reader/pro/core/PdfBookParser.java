@@ -45,7 +45,7 @@ public class PdfBookParser implements BookParser {
     /** 认过、确实没字的页：留个标记，免得每次打开都被当成待认再跑一遍 */
     public static final String EMPTY_PAGE_MARK = "[[EMPTY_PAGE]]";
     /** 打开时同步读出来的页数：先让界面立刻有字，剩下的后台继续读 */
-    public static final int FAST_PAGES = 12;
+    public static final int FAST_PAGES = 3;
     /** 后台补读一次的页数 */
     private static final int FILL_BATCH = 16;
     /** 还没轮到读取的页占位句 */
@@ -359,8 +359,7 @@ public class PdfBookParser implements BookParser {
             book.pdfFillFrom = fast < pageCount ? fast + 1 : 0;
             book.needsOcr = pending > 0;
 
-            // 4) 封面
-            book.coverPath = renderCover(file, mediaDir);
+            // 4) 封面不在这里画：画一张要开一次渲染器，首屏会被它拖慢，交给后台补读时再画
             book.sourceSize = file.length();
             return book;
         } catch (ParseException e) {
@@ -685,7 +684,7 @@ public class PdfBookParser implements BookParser {
         collect(item.getNextSibling(), depth, doc, ranges, titles);
     }
 
-    private String renderCover(File pdf, File mediaDir) {
+    static String renderCover(File pdf, File mediaDir) {
         if (mediaDir == null) return null;
         ParcelFileDescriptor fd = null;
         PdfRenderer renderer = null;
@@ -888,6 +887,9 @@ public class PdfBookParser implements BookParser {
                 ocrDir = new File(mediaDir, "ocr");
                 if (!ocrDir.exists()) ocrDir.mkdirs();
                 book.ocrDir = ocrDir;
+            }
+            if (book.coverPath == null || !new File(book.coverPath).isFile()) {
+                book.coverPath = renderCover(pdf, mediaDir);
             }
             int from = Math.max(1, book.pdfFillFrom);
             while (from <= total) {
