@@ -14,7 +14,7 @@ import android.widget.Toast;
 public class Feedback {
 
     public static final String ADDRESS = "hzj1770@icloud.com";
-    private static final String SUBJECT = "电子书阅读器 问题反馈";
+    private static final String SUBJECT = "墨香电子书 问题反馈";
 
     public static void send(Activity act) {
         if (act == null) return;

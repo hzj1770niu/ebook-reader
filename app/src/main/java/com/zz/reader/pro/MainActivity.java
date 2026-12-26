@@ -397,7 +397,7 @@ public class MainActivity extends Activity {
 
     /** 关于软件：作者与两条声明 */
     private void showAbout() {
-        String text = "电子书阅读器 " + BuildConfig.VERSION_NAME + "\n\n"
+        String text = "墨香电子书 " + BuildConfig.VERSION_NAME + "\n\n"
                 + "本应用由【站在树上的牛】个人制作使用，禁止出售、向他人收取任何费用，"
                 + "出于方便使用的目的对外分发。\n\n"
                 + "联网仅用于检查软件更新，数据仅保存在本机。";
@@ -641,7 +641,7 @@ public class MainActivity extends Activity {
                 .show();
     }
 
-    /** 更新日志：从 4.0（正式更名为"电子书阅读器"）开始记 */
+    /** 更新日志：从 4.0 开始记 */
     private void showChangelog() {
         UpdateChecker.showChangelog(this);
     }

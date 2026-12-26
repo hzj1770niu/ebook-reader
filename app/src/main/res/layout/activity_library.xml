@@ -15,7 +15,7 @@
         android:textSize="26sp"
         android:textStyle="bold"
         android:focusable="true"
-        android:contentDescription="电子书阅读器" />
+        android:contentDescription="墨香电子书" />
 
     <Button
         android:id="@+id/btnOpen"
