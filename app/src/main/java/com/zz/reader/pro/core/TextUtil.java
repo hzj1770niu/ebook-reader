@@ -128,46 +128,61 @@ public final class TextUtil {
         return false;
     }
 
-    /** 把任意空白行结构化为段落列表，保证每段不为空串 */
+    /**
+     * 把任意空白行结构化为段落列表，保证每段不为空串。
+     * 以前每行都要 split、trim、再过一次正则去尾空白：几十万行的长篇小说，
+     * 光是这一步就要两三秒。现在按下标走一遍原串，不建中间数组、不逐行跑正则。
+     */
     public static List<String> splitParagraphs(String raw) {
         List<String> out = new ArrayList<>();
         if (raw == null) return out;
-        String text = raw.replace("\r\n", "\n").replace('\r', '\n');
-        text = text.replace("\uFEFF", "").replace("\u200B", "");
-        String[] lines = text.split("\n", -1);
+        int n = raw.length();
 
-        // 判断这本书是"一行一段"还是"软换行(段落在句子中间断行)"
+        // 第一遍只数：是不是"软换行"（段落在句子中间断行）的长文
         int nonEmpty = 0;
-        int endsWithPunct = 0;
-        int totalLen = 0;
-        for (String line : lines) {
-            String t = line.trim();
-            if (t.isEmpty()) continue;
-            nonEmpty++;
-            totalLen += t.length();
-            if (endsSentence(t)) endsWithPunct++;
+        int endsPunct = 0;
+        long totalLen = 0;
+        int p = 0;
+        while (p < n) {
+            int[] b = nextLine(raw, p, n);
+            int s = b[0], e = b[1];
+            p = b[2];
+            if (e > s) {
+                nonEmpty++;
+                totalLen += e - s;
+                if (endsSentence(raw.charAt(e - 1))) endsPunct++;
+            }
         }
-        // 行平均超过 50 字且多数行不以句末标点结尾 → 视为软换行的长文
         boolean softWrap = nonEmpty > 3 && (totalLen / nonEmpty) >= 50
-                && endsWithPunct * 2 < nonEmpty;
+                && endsPunct * 2 < nonEmpty;
 
+        // 第二遍按行成段
         StringBuilder buf = new StringBuilder();
-        for (String line : lines) {
-            String t = line.replace('\u3000', ' ');
-            t = t.replaceAll("[ \\t]+$", "").trim();
-            if (t.isEmpty()) {
+        p = 0;
+        while (p < n) {
+            int[] b = nextLine(raw, p, n);
+            int s = b[0], e = b[1];
+            p = b[2];
+            if (e <= s) {
+                if (!softWrap) continue;
                 flush(buf, out);
                 continue;
             }
+            String t = raw.substring(s, e);
+            if (t.indexOf('\u3000') >= 0) t = t.replace('\u3000', ' ');
+            if (t.indexOf('\u200B') >= 0 || t.indexOf('\uFEFF') >= 0) {
+                t = t.replace("\u200B", "").replace("\uFEFF", "");
+                if (t.isEmpty()) continue;
+            }
             if (softWrap) {
-                if (buf.length() > 0 && !isAsciiWord(buf.charAt(buf.length() - 1)
-                        + "") && !isAsciiWord(t.charAt(0) + "")) {
+                if (buf.length() > 0 && !isAsciiWord(buf.charAt(buf.length() - 1))
+                        && !isAsciiWord(t.charAt(0))) {
                     // 中文软换行直接拼接
                 } else if (buf.length() > 0) {
                     buf.append(' ');
                 }
                 buf.append(t);
-                if (endsSentence(t) || looksLikeChapterTitle(t)) {
+                if (endsSentence(t.charAt(t.length() - 1)) || looksLikeChapterTitle(t)) {
                     flush(buf, out);
                 }
                 if (buf.length() > 4000) flush(buf, out);
@@ -184,10 +199,42 @@ public final class TextUtil {
         return out;
     }
 
+    /** 从 from 起取下一行：返回 {起, 止, 下一行起点}，起止已去掉行首行尾的空白 */
+    private static int[] nextLine(String raw, int from, int n) {
+        int s = from;
+        while (s < n && isLinePad(raw.charAt(s))) s++;
+        int e = s;
+        int q = s;
+        while (q < n) {
+            char c = raw.charAt(q);
+            if (c == '\n' || c == '\r') break;
+            if (!isLinePad(c)) e = q + 1;
+            q++;
+        }
+        int next = q;
+        while (next < n && (raw.charAt(next) == '\n' || raw.charAt(next) == '\r')) next++;
+        return new int[]{s, e, next};
+    }
+
+    /** 行首行尾要当空白处理的字符：半角空白、制表、全角空格、零宽与 BOM */
+    private static boolean isLinePad(char c) {
+        return c <= ' ' || c == '\u3000' || c == '\uFEFF' || c == '\u200B';
+    }
+
     private static boolean isAsciiWord(String s) {
-        if (s.isEmpty()) return false;
-        char c = s.charAt(0);
+        if (s == null || s.isEmpty()) return false;
+        return isAsciiWord(s.charAt(0));
+    }
+
+    private static boolean isAsciiWord(char c) {
         return c < 128 && Character.isLetterOrDigit(c);
+    }
+
+    /** 句末标点判定（单字符版，省掉一次取串） */
+    private static boolean endsSentence(char last) {
+        return last == '。' || last == '！' || last == '？' || last == '；' || last == '…'
+                || last == '"' || last == '”' || last == '」' || last == '』'
+                || last == '.' || last == '!' || last == '?';
     }
 
     /** 行首是否以句末标点结束 */
@@ -487,9 +534,28 @@ public final class TextUtil {
         return isChapterTitle(line);
     }
 
+    /** 够得上章节标题的首字符；正文行绝大多数第一个字就不在其中，一次比字符就跳过 */
+    private static boolean headFirstPossible(char c) {
+        return "第序自代前引楔尾终结后跋番卷上中下章回节部篇集话幕大外附"
+                .indexOf(c) >= 0
+                || c == '【' || c == '（' || c == '(' || c == '['
+                || (c >= '0' && c <= '9') || (c >= '０' && c <= '９')
+                || c == 'C' || c == 'c' || c == 'P' || c == 'p' || c == 'S' || c == 's'
+                || c == 'E' || c == 'e';
+    }
+
     /** 多规则判断一行是不是章节标题 */
     public static boolean isChapterTitle(String line) {
         if (line == null) return false;
+        int raw = line.length();
+        if (raw < 1 || raw > 120) return false;
+        char c0 = line.charAt(0);
+        if (!headFirstPossible(c0)) {
+            // 行首有空白时再让真正的判定去处理，其余直接放过
+            int i = 0;
+            while (i < raw && (line.charAt(i) <= ' ' || line.charAt(i) == '\u3000')) i++;
+            if (i >= raw || !headFirstPossible(line.charAt(i))) return false;
+        }
         String t = line.trim();
         if (t.length() == 0 || t.length() > 44) return false;
         // 正文句子不能被当成标题：出现句号、或长度太长、或以逗号结尾的都排除
@@ -532,6 +598,14 @@ public final class TextUtil {
      * 这样只会漏掉极少数超长真标题，不会把正文段落切成一章。
      */
     public static boolean isDesktopExtraTitle(String line) {
+        if (line == null) return false;
+        // 先按长度和首字符挡一遍，几十万行的正文不再逐行做规整与正则
+        if (line.length() > 60) return false;
+        int i = 0;
+        while (i < line.length() && (line.charAt(i) <= ' ' || line.charAt(i) == '\u3000')) i++;
+        if (i >= line.length()) return false;
+        char c0 = line.charAt(i);
+        if ("第序自代前引楔尾终结后跋番卷上中下CcEePp".indexOf(c0) < 0) return false;
         String s = normalizeLine(line);
         if (s.isEmpty() || s.length() > 20) return false;
         if (s.indexOf('。') >= 0 || s.indexOf('！') >= 0 || s.indexOf('？') >= 0
