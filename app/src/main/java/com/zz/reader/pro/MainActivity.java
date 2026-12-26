@@ -222,11 +222,16 @@ public class MainActivity extends Activity {
 
     /** startPage 为 0 起的页号：PDF 一类一页一章的书按它回位，回车加插页也不会把位置弄丢 */
     private void openBook(Uri uri, int startPara, int startPage) {
+        openBook(uri, startPara, startPage, -1);
+    }
+
+    private void openBook(Uri uri, int startPara, int startPage, int startPercent) {
         Intent i = new Intent(this, ReaderActivity.class);
         i.setData(uri);
         i.putExtra("uri", uri);
         i.putExtra(ReaderActivity.EXTRA_START_PARA, startPara);
         i.putExtra(ReaderActivity.EXTRA_START_PAGE, startPage);
+        i.putExtra(ReaderActivity.EXTRA_START_PERCENT, startPercent);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
         try {
             startActivity(i);
@@ -1292,7 +1297,7 @@ public class MainActivity extends Activity {
                 if (selecting) {
                     toggleSelect(it.uri);
                 } else {
-                    openBook(Uri.parse(it.uri), it.para, it.page);
+                    openBook(Uri.parse(it.uri), it.para, it.page, it.percent);
                 }
             });
             row.setOnLongClickListener(v -> {

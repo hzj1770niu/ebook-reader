@@ -47,6 +47,7 @@ public class ReaderActivity extends Activity {
 
     public static final String EXTRA_START_PARA = "start_para";
     public static final String EXTRA_START_PAGE = "start_page";
+    public static final String EXTRA_START_PERCENT = "start_percent";
 
     private View readerRoot;
     private TextView tvHeader;
@@ -84,6 +85,8 @@ public class ReaderActivity extends Activity {
     private int pendingPara = 0;
     /** 上次读到的页号（0 起，-1 表示没有记录）。PDF 一页一章，页号不随识别与补读变化 */
     private int pendingPage = -1;
+    /** 旧记录只有百分比时的兜底：按百分比折成页号回位 */
+    private int pendingPercent = -1;
     private ImageStore imageStore;
 
     private Uri sourceUri;
@@ -241,6 +244,7 @@ public class ReaderActivity extends Activity {
             pendingPara = getIntent().getIntExtra(EXTRA_START_PARA, 0);
         }
         pendingPage = getIntent().getIntExtra(EXTRA_START_PAGE, -1);
+        pendingPercent = getIntent().getIntExtra(EXTRA_START_PERCENT, -1);
 
         splash.setOnClickListener(v -> hideSplash());
         bindTools();
@@ -1004,8 +1008,9 @@ public class ReaderActivity extends Activity {
         final int keepPara = restore ? currentPara() : pendingPara;
         // 回位页可能在很后面：前缀排版至少要盖到它，否则首屏会先停在开头
         int coverPara = keepPara;
-        if (!restore && pendingPage >= 0 && pageChapterMap() && pendingPage < book.chapters.size()) {
-            int fp = firstParaOfChapter(pendingPage);
+        int anchor = restore ? -1 : anchorChapter();
+        if (anchor >= 0) {
+            int fp = firstParaOfChapter(anchor);
             if (fp > coverPara) coverPara = fp;
         }
         final int cover = coverPara;
@@ -1049,13 +1054,16 @@ public class ReaderActivity extends Activity {
         boolean anchored = navDuringBuild || OCR_ACTIVE || fillAnchor;
         fillAnchor = false;
         int targetPara = keepPara;
-        if (pendingPage >= 0 && pendingPage < book.chapters.size() && pageChapterMap()) {
+        int anchor = anchorChapter();
+        if (anchor >= 0) {
             // 一页一章的书（PDF、图片合成）用页号回位：页号在识别与补读前后都不变，
             // 而段落号会随补读不断改写，拿它回位就会越开越偏。
-            int fp = firstParaOfChapter(pendingPage);
+            // 旧记录没存页号时按已读百分比折成页号，避免老书一打开就回到开头。
+            int fp = firstParaOfChapter(anchor);
             if (fp >= 0) targetPara = fp;
         }
         pendingPage = -1;
+        pendingPercent = -1;
         if (navAnchorChapter >= 0 && anchored) {
             // 识别期或重建期间用户翻过页：按“章”回位（PDF 章号等于页号，不随识别变化），
             // 不能拿段落号回位——未识别页只有一行占位，段落号含义完全变了，会把位置拽走。
@@ -2138,6 +2146,20 @@ public class ReaderActivity extends Activity {
         if (!new Prefs(this).addToLibrary()) return;
         recent.touch(sourceUri.toString(), book.title, book.format, book.coverPath,
                 currentPara(), percent, page);
+    }
+
+    /**
+     * 回位用的章号：优先用记录的页号，旧记录没有页号时按已读百分比折算。
+     * 返回 -1 表示没有可用的回位锚，按段落号照常回位。
+     */
+    private int anchorChapter() {
+        if (!pageChapterMap()) return -1;
+        if (pendingPage >= 0 && pendingPage < book.chapters.size()) return pendingPage;
+        if (pendingPercent > 0 && book.chapters.size() > 1) {
+            int ci = Math.round(pendingPercent / 100f * book.chapters.size()) - 1;
+            return Math.max(0, Math.min(ci, book.chapters.size() - 1));
+        }
+        return -1;
     }
 
     /** 一页一章的书：PDF 与图片合成的书，章号即页号，回位用页号最稳 */
