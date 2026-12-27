@@ -84,16 +84,6 @@ public class ReaderActivity extends Activity {
     private int pageIndex = 0;
     private int pendingPara = 0;
     /** 上次读到的页号（0 起，-1 表示没有记录）。PDF 一页一章，页号不随识别与补读变化 */
-    /** 阅读位置诊断：只记位置相关数字，不记正文，导出后用来核对回位算错在哪一步 */
-    public static final java.util.List<String> POS_LOG =
-            java.util.Collections.synchronizedList(new java.util.ArrayList<>());
-
-    private static void posLog(String s) {
-        POS_LOG.add(android.text.format.DateFormat.format("HH:mm:ss", System.currentTimeMillis())
-                + " " + s);
-        while (POS_LOG.size() > 80) POS_LOG.remove(0);
-    }
-
     private int pendingPage = -1;
     /** 旧记录只有百分比时的兜底：按百分比折成页号回位 */
     private int pendingPercent = -1;
@@ -255,7 +245,6 @@ public class ReaderActivity extends Activity {
         }
         pendingPage = getIntent().getIntExtra(EXTRA_START_PAGE, -1);
         pendingPercent = getIntent().getIntExtra(EXTRA_START_PERCENT, -1);
-        posLog("打开：para=" + pendingPara + " page=" + pendingPage + " percent=" + pendingPercent);
 
         splash.setOnClickListener(v -> hideSplash());
         bindTools();
@@ -644,8 +633,6 @@ public class ReaderActivity extends Activity {
         pendingPara = currentPara();
         // 补读把后文段落数量改了，段落号靠不住；按"章"回位，PDF 一章就是一页
         int ci = chapterIndexOfCurrentPage();
-        posLog("补读后重排：当时页=" + pageIndex + " 章=" + ci + " 百分比=" + progressPercent()
-                + " 块=" + book.blocks().size());
         if (ci >= 0) {
             navAnchorChapter = ci;
             fillAnchor = true;
@@ -1023,8 +1010,6 @@ public class ReaderActivity extends Activity {
         // 前缀排版必须盖到回位点：否则回位页不在首批排版的页里，就会被压成开头那几页。
         // 段落号会变的书（PDF 补读、扫描页识别）用章号，其余格式用段落号。
         final int cover = coverAnchor(restore ? currentPara() : pendingPara, restore);
-        posLog("排版：restore=" + restore + " keep=" + keepPara + " cover=" + cover
-                + " 块=" + book.blocks().size() + " 章=" + book.chapters.size());
         final int w = contentW;
         final int h = contentH;
         final int size = textPx;
@@ -1090,8 +1075,6 @@ public class ReaderActivity extends Activity {
             if (fp >= 0) targetPara = fp;
         }
         pageIndex = targetPara <= 0 ? 0 : e.pageOfPara(targetPara);
-        posLog("首批：目标段=" + targetPara + " 落页=" + pageIndex + " 首批页数=" + e.pages().size()
-                + " 章=" + chapterIndexOfPage(pageIndex) + " 百分比=" + progressPercent());
         clamp();
         navAnchorChapter = chapterIndexOfPage(pageIndex);
         renderPage(true);
@@ -2160,7 +2143,6 @@ public class ReaderActivity extends Activity {
             if (total > 1) percent = Math.round(100f * (page + 1) / total);
         }
         if (!new Prefs(this).addToLibrary()) return;
-        posLog("保存：段=" + currentPara() + " 页=" + pageIndex + " 章=" + page + " 百分比=" + percent);
         recent.touch(sourceUri.toString(), book.title, book.format, book.coverPath,
                 currentPara(), percent, page);
     }
