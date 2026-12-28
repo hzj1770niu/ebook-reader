@@ -8,6 +8,7 @@ import android.os.ParcelFileDescriptor;
 import com.tom_roush.pdfbox.android.PDFBoxResourceLoader;
 import com.tom_roush.pdfbox.pdmodel.PDDocument;
 import com.tom_roush.pdfbox.cos.COSName;
+import com.tom_roush.pdfbox.cos.COSNumber;
 import com.tom_roush.pdfbox.pdmodel.PDPage;
 import com.tom_roush.pdfbox.pdmodel.PDResources;
 import com.tom_roush.pdfbox.pdmodel.graphics.PDXObject;
@@ -600,7 +601,19 @@ public class PdfBookParser implements BookParser {
      * 栏内自上而下。这样通栏标题不会再被塞进某一栏的中间，两栏三栏也不会交织。
      */
     private static String orderPage(List<Line> lines, float pageH) {
-        if (lines.isEmpty()) return "";
+        List<Line> ord = orderLines(lines, pageH);
+        StringBuilder sb = new StringBuilder();
+        for (Line l : ord) {
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(l.text);
+        }
+        return sb.toString();
+    }
+
+    /** 按阅读顺序排好的行：通栏单独一行，其余按栏分组，组内先栏后行 */
+    private static List<Line> orderLines(List<Line> lines, float pageH) {
+        List<Line> out = new ArrayList<>();
+        if (lines.isEmpty()) return out;
         float pageW = 1f;
         float maxRight = 1f;
         for (Line l : lines) {
@@ -626,20 +639,46 @@ public class PdfBookParser implements BookParser {
             }
         });
 
-        StringBuilder sb = new StringBuilder();
         List<Line> band = new ArrayList<>();
         for (Line l : lines) {
             if (l.wide) {
-                flushBand(band, pageW, sb);
+                flushBandLines(band, pageW, out);
                 band.clear();
-                if (sb.length() > 0) sb.append('\n');
-                sb.append(l.text);
+                out.add(l);
             } else {
                 band.add(l);
             }
         }
-        flushBand(band, pageW, sb);
-        return sb.toString();
+        flushBandLines(band, pageW, out);
+        return out;
+    }
+
+    /** 一栏的行按栏分组排好，追加进 out（供 orderPage 与插图原位共用） */
+    private static void flushBandLines(List<Line> band, float pageW, List<Line> out) {
+        if (band.isEmpty()) return;
+        int n = band.size();
+        float[] left = new float[n];
+        float[] right = new float[n];
+        for (int i = 0; i < n; i++) {
+            Line l = band.get(i);
+            left[i] = l.x;
+            right[i] = Math.max(l.x + 1f, l.x + l.width);
+        }
+        final int[] col = ColumnSplit.group(left, right, pageW, 4);
+        Integer[] idx = new Integer[n];
+        for (int i = 0; i < n; i++) idx[i] = i;
+        final List<Line> src = band;
+        java.util.Arrays.sort(idx, new Comparator<Integer>() {
+            @Override
+            public int compare(Integer ia, Integer ib) {
+                if (col[ia] != col[ib]) return col[ia] < col[ib] ? -1 : 1;
+                Line a = src.get(ia);
+                Line b = src.get(ib);
+                if (Math.abs(a.y - b.y) > 0.5f) return a.y < b.y ? -1 : 1;
+                return a.x < b.x ? -1 : (a.x == b.x ? 0 : 1);
+            }
+        });
+        for (Integer i : idx) out.add(src.get(i));
     }
 
     private static void flushBand(List<Line> band, float pageW, StringBuilder sb) {
@@ -751,39 +790,58 @@ public class PdfBookParser implements BookParser {
 
 
     /**
-     * 把这一页里内嵌的插图取出来，保存成图片文件，插在本页文字后面。
+     * 把这一页里内嵌的插图取出来，连它在本页的纵向位置一起记下来，
+     * 由 addOrderedPage 按版面顺序插进正文，而不是一律堆在页末。
      * 整页扫描图（就是这页本身）不算插图，跳过去，否则每页一张大图，书就没法读了。
+     * 返回值每项为 {图片路径, 说明, 纵向中心}，纵向中心为 -1 表示没定到位（排到页末）。
      */
-    private static boolean addPageImages(PDPage page, Chapter ch, int pageNo,
-                                         ImageStore images, File mediaDir) {
-        boolean hasFullPageImage = false;
-        if (page == null || ch == null || images == null || mediaDir == null) return false;
+    private static List<String[]> addPageImages(PDPage page, int pageNo,
+                                                ImageStore images, File mediaDir,
+                                                boolean[] fullPageOut) {
+        List<String[]> out = new ArrayList<>();
+        if (page == null || images == null || mediaDir == null) return out;
         // 这一页的插图以前取过，直接按索引挂上，省掉重新解码
         File idxFile = new File(new File(mediaDir, "pdfimg"), "p" + pageNo + ".idx");
         if (idxFile.isFile() && idxFile.length() > 0) {
+            boolean legacy = false;
             try {
                 java.io.BufferedReader br = new java.io.BufferedReader(
                         new java.io.InputStreamReader(new java.io.FileInputStream(idxFile), "UTF-8"));
                 String l;
                 while ((l = br.readLine()) != null) {
-                    String[] kv = l.split("\t", 2);
+                    String[] kv = l.split("\t");
                     if (kv.length >= 1 && !kv[0].isEmpty() && new File(kv[0]).isFile()) {
-                        ch.addImage(kv[0], kv.length > 1 ? kv[1] : "第 " + pageNo + " 页插图");
+                        String alt = kv.length > 1 ? kv[1] : "第 " + pageNo + " 页插图";
+                        float y = -1f;
+                        if (kv.length > 3) {
+                            try {
+                                float top = Float.parseFloat(kv[2]);
+                                float bottom = Float.parseFloat(kv[3]);
+                                y = (top + bottom) / 2f;
+                            } catch (Throwable ignore) {
+                            }
+                        } else {
+                            // 旧缓存只记了图、没记位置：整页重取一次，免得老书插图还排在页末
+                            legacy = true;
+                        }
+                        out.add(new String[]{kv[0], alt, Float.toString(y)});
                     }
                 }
                 br.close();
             } catch (Throwable ignore) {
             }
-            return false;
+            if (!legacy) return out;
+            out.clear();
         }
         StringBuilder idx = new StringBuilder();
         try {
             PDResources res = page.getResources();
-            if (res == null) return false;
+            if (res == null) return out;
             float pw = page.getMediaBox().getWidth();
             float ph = page.getMediaBox().getHeight();
-            if (pw <= 0 || ph <= 0) return false;
+            if (pw <= 0 || ph <= 0) return out;
             float pageRatio = pw / ph;
+            java.util.HashMap<String, float[]> rects = imageRects(page, ph);
             int taken = 0;
             List<PDImageXObject> imgs = new ArrayList<>();
             collectImages(res, 0, imgs);
@@ -799,7 +857,7 @@ public class PdfBookParser implements BookParser {
                         && (Math.abs(imgRatio - pageRatio) < 0.12f
                         || Math.abs(imgRatio - 1f / pageRatio) < 0.12f);
                 if (fullPage) {
-                    hasFullPageImage = true;
+                    if (fullPageOut != null) fullPageOut[0] = true;
                     continue;
                 }
                 Bitmap bmp = null;
@@ -815,8 +873,26 @@ public class PdfBookParser implements BookParser {
                     String path = images.save(bos.toByteArray(), mediaDir,
                             "pdfimg:p" + pageNo + "_" + taken);
                     if (path != null && !path.isEmpty()) {
-                        ch.addImage(path, "第 " + pageNo + " 页插图");
-                        idx.append(path).append('\t').append("第 ").append(pageNo).append(" 页插图\n");
+                        String alt = "第 " + pageNo + " 页插图";
+                        // 版面位置：只在该图是页上直接画出来的时候才有；包在表单里的取不到，排页末
+                        float top = -1f, bottom = -1f;
+                        try {
+                            String[] names = nameOfImage(res, img, 0);
+                            float[] r = null;
+                            if (names != null) {
+                                r = rects.get(names[0]);
+                                // 图包在表单里：拿外层表单画在页面上的位置顶替
+                                if (r == null && names[1] != null) r = rects.get(names[1]);
+                            }
+                            if (r != null) {
+                                top = r[0];
+                                bottom = r[1];
+                            }
+                        } catch (Throwable ignore) {
+                        }
+                        out.add(new String[]{path, alt, Float.toString((top + bottom) / 2f)});
+                        idx.append(path).append('\t').append(alt)
+                                .append('\t').append(top).append('\t').append(bottom).append('\n');
                         taken++;
                     }
                 } finally {
@@ -838,7 +914,128 @@ public class PdfBookParser implements BookParser {
             } catch (Throwable ignore) {
             }
         }
-        return hasFullPageImage;
+        return out;
+    }
+
+    /**
+     * 图在页面资源里的名字：用来和内容流里的绘图动作对上位置。
+     * 返回 {图片名, 所在表单名}；图直接挂在页面上时第二项为空。
+     */
+    private static String[] nameOfImage(PDResources res, PDImageXObject img, int depth) {
+        if (res == null || depth > 2) return null;
+        try {
+            for (COSName name : res.getXObjectNames()) {
+                PDXObject x = null;
+                try {
+                    x = res.getXObject(name);
+                } catch (Throwable e) {
+                    continue;
+                }
+                if (x == img) return new String[]{name.getName(), null};
+                if (x instanceof com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject) {
+                    String[] inner = nameOfImage(
+                            ((com.tom_roush.pdfbox.pdmodel.graphics.form.PDFormXObject) x).getResources(),
+                            img, depth + 1);
+                    if (inner != null) {
+                        if (inner[1] == null) inner[1] = name.getName();
+                        return inner;
+                    }
+                }
+            }
+        } catch (Throwable ignore) {
+        }
+        return null;
+    }
+
+    /**
+     * 扫这一页内容流，记下每张图在页上的纵向范围（已换成"从页顶往下量"，和逐字坐标同一口径）。
+     * 只跟 q/Q 与 cm 两层状态；包在表单里的图这次取不到，调用方按"排页末"兜底。
+     */
+    private static java.util.HashMap<String, float[]> imageRects(PDPage page, float pageH) {
+        java.util.HashMap<String, float[]> map = new java.util.HashMap<>();
+        try {
+            com.tom_roush.pdfbox.pdfparser.PDFStreamParser parser =
+                    new com.tom_roush.pdfbox.pdfparser.PDFStreamParser(page);
+            parser.parse();
+            java.util.List<Object> tokens = parser.getTokens();
+            java.util.ArrayList<float[]> stack = new java.util.ArrayList<>();
+            float[] ctm = new float[]{1f, 0f, 0f, 1f, 0f, 0f};
+            stack.add(ctm.clone());
+            java.util.ArrayList<Float> nums = new java.util.ArrayList<>();
+            Object last = null;
+            for (Object t : tokens) {
+                if (t instanceof COSNumber) {
+                    nums.add(((COSNumber) t).floatValue());
+                    continue;
+                }
+                String op = null;
+                if (t instanceof com.tom_roush.pdfbox.contentstream.operator.Operator) {
+                    op = ((com.tom_roush.pdfbox.contentstream.operator.Operator) t).getName();
+                } else if (t instanceof COSName) {
+                    op = ((COSName) t).getName();
+                }
+                if (op != null) {
+                    if (op.equals("q")) {
+                        stack.add(((float[]) stack.get(stack.size() - 1)).clone());
+                        ctm = (float[]) stack.get(stack.size() - 1);
+                    } else if (op.equals("Q")) {
+                        if (stack.size() > 1) stack.remove(stack.size() - 1);
+                        ctm = (float[]) stack.get(stack.size() - 1);
+                    } else if (op.equals("cm") && nums.size() >= 6) {
+                        int b = nums.size() - 6;
+                        float[] m = new float[]{nums.get(b), nums.get(b + 1), nums.get(b + 2),
+                                nums.get(b + 3), nums.get(b + 4), nums.get(b + 5)};
+                        ctm = mul(m, ctm);
+                        stack.set(stack.size() - 1, ctm);
+                    } else if (op.equals("Do") && last instanceof COSName) {
+                        // 表单与图都记一次：图包在表单里时，用表单在页上的范围顶替
+                        float[] r = unitSquareRect(ctm, pageH);
+                        if (r != null) {
+                            String key = ((COSName) last).getName();
+                            float[] old = map.get(key);
+                            if (old == null) {
+                                map.put(key, r);
+                            } else {
+                                old[0] = Math.min(old[0], r[0]);
+                                old[1] = Math.max(old[1], r[1]);
+                            }
+                        }
+                    }
+                    nums.clear();
+                    last = t;
+                    continue;
+                }
+                last = t;
+                nums.clear();
+            }
+        } catch (Throwable ignore) {
+        }
+        return map;
+    }
+
+    /** 两个矩阵按 PDF 口径相乘：先按 m 变换，再按 ctm 变换 */
+    private static float[] mul(float[] m, float[] ctm) {
+        return new float[]{
+                m[0] * ctm[0] + m[1] * ctm[2],
+                m[0] * ctm[1] + m[1] * ctm[3],
+                m[2] * ctm[0] + m[3] * ctm[2],
+                m[2] * ctm[1] + m[3] * ctm[3],
+                m[4] * ctm[0] + m[5] * ctm[2] + ctm[4],
+                m[4] * ctm[1] + m[5] * ctm[3] + ctm[5]};
+    }
+
+    /** 图片占的是单位方框，按当前变换算出它在页上的纵向范围（top 小、bottom 大） */
+    private static float[] unitSquareRect(float[] ctm, float pageH) {
+        float x0 = ctm[4], y0 = ctm[5];
+        float x1 = ctm[0] + ctm[4], y1 = ctm[1] + ctm[5];
+        float x2 = ctm[2] + ctm[4], y2 = ctm[3] + ctm[5];
+        float x3 = ctm[0] + ctm[2] + ctm[4], y3 = ctm[1] + ctm[3] + ctm[5];
+        float minY = Math.min(Math.min(y0, y1), Math.min(y2, y3));
+        float maxY = Math.max(Math.max(y0, y1), Math.max(y2, y3));
+        float minX = Math.min(Math.min(x0, x1), Math.min(x2, x3));
+        float maxX = Math.max(Math.max(x0, x1), Math.max(x2, x3));
+        if (Math.max(maxX - minX, maxY - minY) < 2f) return null;
+        return new float[]{pageH - maxY, pageH - minY};
     }
 
     /**
@@ -944,6 +1141,106 @@ public class PdfBookParser implements BookParser {
         }
     }
 
+    /**
+     * 把一页按版面顺序装进章节：文字按行序排，插图按它在页上的纵向位置插到
+     * 对应两段之间，取不到位置的（包在表单里、或旧缓存）排在页末。
+     */
+    private static void addOrderedPage(Chapter c, List<Line> pageLines, float pageH,
+                                       List<String[]> imgs) {
+        List<Line> ord = orderLines(pageLines, pageH);
+        final List<String[]> pos = new ArrayList<>();
+        final List<String[]> tail = new ArrayList<>();
+        if (imgs != null) {
+            for (String[] im : imgs) {
+                float y = -1f;
+                try {
+                    y = Float.parseFloat(im[2]);
+                } catch (Throwable ignore) {
+                }
+                if (y < 0f) tail.add(im);
+                else pos.add(im);
+            }
+        }
+        Collections.sort(pos, new Comparator<String[]>() {
+            @Override
+            public int compare(String[] a, String[] b) {
+                float ya = 0f, yb = 0f;
+                try {
+                    ya = Float.parseFloat(a[2]);
+                    yb = Float.parseFloat(b[2]);
+                } catch (Throwable ignore) {
+                }
+                return ya < yb ? -1 : (ya == yb ? 0 : 1);
+            }
+        });
+        StringBuilder sb = new StringBuilder();
+        int next = 0;
+        for (Line l : ord) {
+            while (next < pos.size()) {
+                float y = 0f;
+                try {
+                    y = Float.parseFloat(pos.get(next)[2]);
+                } catch (Throwable ignore) {
+                }
+                if (y > l.y) break;
+                if (sb.length() > 0) sb.append('\n');
+                sb.append(MARK_PREFIX).append(next).append(MARK_SUFFIX);
+                next++;
+            }
+            if (sb.length() > 0) sb.append('\n');
+            sb.append(l.text);
+        }
+        List<String[]> marks = new ArrayList<>();
+        for (String[] im : pos) marks.add(im);
+        for (String[] im : tail) marks.add(im);
+        addTextWithMarks(c, sb.toString(), marks);
+    }
+
+    /** 把带插图标记的整页文字装进章节，标记处换成插图 */
+    private static void addTextWithMarks(Chapter c, String text, List<String[]> imgs) {
+        if (text == null || text.isEmpty()) {
+            appendImagesAtEnd(c, imgs);
+            return;
+        }
+        StringBuilder cur = new StringBuilder();
+        for (String raw : text.split("\n")) {
+            String t = raw.trim();
+            if (t.startsWith(MARK_PREFIX) && t.endsWith(MARK_SUFFIX)) {
+                int idx = -1;
+                try {
+                    idx = Integer.parseInt(
+                            t.substring(MARK_PREFIX.length(), t.length() - MARK_SUFFIX.length()));
+                } catch (Throwable ignore) {
+                }
+                if (idx >= 0 && imgs != null && idx < imgs.size()) {
+                    flushText(c, cur);
+                    String[] im = imgs.get(idx);
+                    c.addImage(im[0], im[1]);
+                }
+                continue;
+            }
+            if (cur.length() > 0) cur.append('\n');
+            cur.append(raw);
+        }
+        flushText(c, cur);
+    }
+
+    private static final String MARK_PREFIX = "[[MXIMG:";
+    private static final String MARK_SUFFIX = "]]";
+
+    private static void flushText(Chapter c, StringBuilder cur) {
+        if (cur.length() == 0) return;
+        String t = cur.toString().trim();
+        cur.setLength(0);
+        if (!t.isEmpty()) c.addText(t);
+    }
+
+    /** 没有位置信息的页：插图统一排在这一页文字之后（旧行为，兜底用） */
+    private static void appendImagesAtEnd(Chapter c, List<String[]> imgs) {
+        if (imgs == null) return;
+        for (String[] im : imgs) c.addImage(im[0], im[1]);
+    }
+
     /** 造一页：文字层够用就直接用，不够就放识别占位，识别由阅读界面打开之后做 */
     private static Chapter makePage(PDDocument doc, int i, String title, boolean auto,
                                     List<Line> pageLines, float pageH,
@@ -959,7 +1256,9 @@ public class PdfBookParser implements BookParser {
             pg = doc.getPage(i);
         } catch (Throwable ignore) {
         }
-        boolean fullPageImage = addPageImages(pg, c, i + 1, images, mediaDir);
+        boolean[] fullPageFlag = new boolean[1];
+        List<String[]> pageImgs = addPageImages(pg, i + 1, images, mediaDir, fullPageFlag);
+        boolean fullPageImage = fullPageFlag[0];
         if (cached) {
             String t = readFile(cache);
             if (PAGE_IMAGE_MARK.equals(t.trim())) {
@@ -976,13 +1275,15 @@ public class PdfBookParser implements BookParser {
                 c.pendingOcr = false;
             } else if (!t.trim().isEmpty()) {
                 c.addText(t);
+                appendImagesAtEnd(c, pageImgs);
                 c.pendingOcr = false;
             }
         } else if (fontBroken || pageLines.isEmpty() || looksBroken(raw, fullPageImage)) {
             c.addText("（该页正在排队识别，完成后自动显示）");
+            appendImagesAtEnd(c, pageImgs);
             c.pendingOcr = true;
         } else {
-            c.addText(orderPage(pageLines, pageH));
+            addOrderedPage(c, pageLines, pageH, pageImgs);
             // 开了文字层校对：先给文字层原样，识别完再替换
             if (proof) c.pendingOcr = true;
         }
