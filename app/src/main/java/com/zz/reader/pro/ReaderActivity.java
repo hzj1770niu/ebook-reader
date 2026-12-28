@@ -641,8 +641,16 @@ public class ReaderActivity extends Activity {
     }
 
     private void startOcrWorker() {
-        if (book == null || !book.needsOcr || book.pdfPath == null) return;
+        if (book == null || book.pdfPath == null) return;
         if (ocrStarted) return;
+        // 全书已无待识别页：不再为“空跑一趟”加载识别引擎（每次加载模型都要耗电耗内存），
+        // 识别状态入口也随之收起。以前 needsOcr 从头到尾没复位，回到前台就白跑一轮。
+        if (!hasPendingOcrPage()) {
+            book.needsOcr = false;
+            OCR_ACTIVE = false;
+            updateOcrStatusButton();
+            return;
+        }
         final String ocrKey = book.pdfPath;
         boolean bg = prefs.style().bgOcr;
         synchronized (OCR_RUNNING) {
@@ -872,6 +880,9 @@ public class ReaderActivity extends Activity {
           } finally {
             OCR_ACTIVE = false;
             ocrStarted = false;
+            // 没有待识别页了就把"这本书要识别"的服务标记复位：
+            // 否则回到前台、重建版式都会再起一次线程，白加载一遍识别引擎。
+            b.needsOcr = hasPendingOcrPages(b);
             synchronized (OCR_RUNNING) { OCR_RUNNING.remove(ocrKey); }
             OCR_CANCEL.remove(ocrKey);
             OcrService.stop(ReaderActivity.this);
@@ -2690,6 +2701,25 @@ public class ReaderActivity extends Activity {
     }
 
     private boolean pendingTextExport = false;
+
+    /** 书里是否还有真正待识别的页（纯图片页认完即算完成，不会被反复计入） */
+    private boolean hasPendingOcrPage() {
+        Book bk = book;
+        if (bk == null || bk.pdfPages == null || bk.pdfPages.isEmpty()) return false;
+        for (Chapter c : bk.pdfPages.values()) {
+            if (c != null && c.pendingOcr) return true;
+        }
+        return false;
+    }
+
+    /** 指定这本书是否还有待识别页（线程收尾用） */
+    private static boolean hasPendingOcrPages(Book bk) {
+        if (bk == null || bk.pdfPages == null) return false;
+        for (Chapter c : bk.pdfPages.values()) {
+            if (c != null && c.pendingOcr) return true;
+        }
+        return false;
+    }
 
     /** 待识别页数：仅统计仍挂着排队提示的页 */
     private int pendingPageCount() {

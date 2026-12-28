@@ -1262,14 +1262,16 @@ public class PdfBookParser implements BookParser {
         if (cached) {
             String t = readFile(cache);
             if (PAGE_IMAGE_MARK.equals(t.trim())) {
-                // 这一页是整页图片：把上次画好的整页图挂回来，图没了就重画
+                // 这一页是整页图片：把上次画好的整页图挂回来。
+                // 图文件没了不能再挂着"待识别"去重跑识别——纯图片页认不出字，
+                // 会一直停在待识别、每回前台都白跑一轮。改成记空页，直接算完成。
                 String img = images == null ? null : images.find(mediaDir, "pdfpage:p" + (i + 1));
                 if (img != null) {
                     c.addImage(img, "第 " + (i + 1) + " 页整页图片");
-                    c.pendingOcr = false;
                 } else {
-                    c.pendingOcr = true;
+                    c.addText("（第 " + (i + 1) + " 页是整页图片，图片未能显示）");
                 }
+                c.pendingOcr = false;
             } else if (EMPTY_PAGE_MARK.equals(t.trim())) {
                 // 这页上次认完是空的，这次直接算已完成，不重跑
                 c.pendingOcr = false;
